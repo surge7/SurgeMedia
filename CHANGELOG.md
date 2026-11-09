@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## 0.4.3 (2026-11-09)
+
+- **Fixed the desktop sign-in losing the browser**: Chrome writes its DevTools port to
+  `DevToolsActivePort` and never deletes that file, so the next sign-in read the port
+  of the *previous* run, talked to a dead port for 25 seconds and then closed the
+  browser window while the user was still logging in ("browser did not open a debug
+  port"). The sign-in now clears the stale file before launching and verifies the
+  port before trusting it, so the app stays connected to the browser and picks the
+  session up as soon as the login cookie appears.
+
 ## 0.4.2 (2026-11-09)
 
 - **Fixed the Cloudflare login loop for real**: opening the sign-in browser with a
