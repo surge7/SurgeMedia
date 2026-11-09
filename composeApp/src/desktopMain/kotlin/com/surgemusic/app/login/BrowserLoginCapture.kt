@@ -143,8 +143,14 @@ object BrowserLoginCapture {
      *
      * Debug port: the browser starts with `--remote-debugging-port=0` — Chrome binds a
      * free port itself (no `freePort()` bind race) and writes the port it picked to
-     * `<profileDir>/DevToolsActivePort` (first line). We poll that file for a while;
-     * browsers that never write it fall back to the old fixed-port launch.
+     * `<profileDir>/DevToolsActivePort` (first line). Chrome never deletes that file on
+     * exit, so with the persistent login profile a stale port from a previous run
+     * survives — the file is therefore cleared before launch, and a port read from it
+     * is never trusted verbatim: the discovery loop verifies every candidate against
+     * `GET /json/version`, one call that proves both the port's liveness and the
+     * browser's User-Agent (see [awaitVerifiedDevtoolsEndpoint]). Browsers that never
+     * produce a verified port fall back to the old fixed-port relaunch, verified the
+     * same way.
      */
     suspend fun capture(
         browser: Path,
@@ -169,19 +175,26 @@ object BrowserLoginCapture {
         val cookieSocket = CookieSocket(client)
         var process: Process? = null
         try {
+            // Chrome does NOT delete DevToolsActivePort on exit, so with the persistent
+            // profile the previous run's port survives here — and reading that stale
+            // value verbatim is what made 0.4.2 sit 25 s on a dead port, fail with
+            // "browser did not open a debug port" and close the browser mid-login.
+            // Clear it best-effort; the verified discovery below re-reads whatever
+            // Chrome writes fresh.
+            runCatching { Files.deleteIfExists(profile.resolve("DevToolsActivePort")) }
             onStatus("launching")
             var current = launchBrowser(browser, loginUrl, profile, extraArgs, debugPort = 0)
             process = current
-            val port = awaitDevtoolsPort(profile, Duration.ofSeconds(15)) ?: run {
-                // Browser never wrote DevToolsActivePort — relaunch the old way, on a fixed port.
+            val (port, userAgent) = awaitVerifiedDevtoolsEndpoint(client, profile, Duration.ofSeconds(15)) ?: run {
+                // Browser never produced a verified port — relaunch the old way, on a fixed port.
                 stopProcess(current)
                 val fixedPort = freePort()
                 current = launchBrowser(browser, loginUrl, profile, extraArgs, debugPort = fixedPort)
                 process = current
-                fixedPort
+                awaitVerifiedDevtoolsUserAgent(client, fixedPort, Duration.ofSeconds(25))
+                    ?.let { DevtoolsEndpoint(fixedPort, it) }
+                    ?: return@withContext Result.Error("browser did not open a debug port (crashed?)")
             }
-            val userAgent = awaitDevtoolsUserAgent(client, port, Duration.ofSeconds(25))
-                ?: return@withContext Result.Error("browser did not open a debug port (crashed?)")
             onStatus("waiting for login")
             val deadline = System.nanoTime() + timeout.toNanos()
             var requiredSeenAt = 0L
@@ -285,19 +298,45 @@ object BrowserLoginCapture {
         .start()
 
     /**
-     * Polls `<profile>/DevToolsActivePort` — written by Chrome once the debug port is
-     * bound; its first line is the port actually picked (second is the browser websocket
-     * path, unused). Null when no usable port shows up within [timeout].
+     * First line of `<profile>/DevToolsActivePort` as a usable port, or null while the
+     * file is missing (cleared before launch / Chrome hasn't written it yet) or holds
+     * garbage. Chrome writes it once the debug port is bound — first line the port,
+     * second the browser websocket path (unused) — but does NOT delete it on exit, so
+     * whatever is here may equally be a stale port from a previous run: verification is
+     * [awaitVerifiedDevtoolsEndpoint]'s job, never this read alone.
      */
-    private suspend fun awaitDevtoolsPort(profile: Path, timeout: Duration): Int? {
-        val portFile = profile.resolve("DevToolsActivePort")
+    internal fun devtoolsPortFromFile(profile: Path): Int? = runCatching {
+        Files.newBufferedReader(profile.resolve("DevToolsActivePort")).useLines { lines -> lines.firstOrNull() }
+    }.getOrNull()?.trim()?.toIntOrNull()?.takeIf { it > 0 }
+
+    /** A DevTools endpoint that answered `GET /json/version` — the port is genuinely live and [userAgent] is the browser's own identity for the cookie capture. */
+    internal data class DevtoolsEndpoint(val port: Int, val userAgent: String)
+
+    /**
+     * Discovery loop for a VERIFIED DevTools endpoint: every round re-reads
+     * `<profile>/DevToolsActivePort` (Chrome rewrites it a few hundred ms after launch,
+     * so a candidate read earlier may already be outdated) and verifies the candidate by
+     * calling `GET /json/version` — a single HTTP call that returns both the port's
+     * liveness and the browser's User-Agent. The first verified (port, User-Agent) pair
+     * wins; a candidate that doesn't answer is ignored, not fatal — polling continues,
+     * so Chrome's late rewrite of the file is still picked up. Null when nothing
+     * verifies within [timeout]. Trusting the file verbatim here is exactly what broke
+     * 0.4.2 on the persistent profile: the stale port from the previous run came back
+     * as "browser did not open a debug port", and the `finally` block then killed the
+     * browser the user was still logging in with. Internal for tests.
+     */
+    internal suspend fun awaitVerifiedDevtoolsEndpoint(
+        client: OkHttpClient,
+        profile: Path,
+        timeout: Duration,
+    ): DevtoolsEndpoint? {
         val deadline = System.nanoTime() + timeout.toNanos()
         while (System.nanoTime() < deadline) {
             coroutineContext.ensureActive()
-            val port = runCatching {
-                Files.newBufferedReader(portFile).useLines { lines -> lines.firstOrNull() }
-            }.getOrNull()?.trim()?.toIntOrNull()
-            if (port != null && port > 0) return port
+            val port = devtoolsPortFromFile(profile)
+            if (port != null) {
+                fetchDevtoolsUserAgent(client, port)?.let { return DevtoolsEndpoint(port, it) }
+            }
             delay(200)
         }
         return null
@@ -313,21 +352,27 @@ object BrowserLoginCapture {
         if (process.isAlive) process.destroyForcibly()
     }
 
-    /** Chrome only allows the debug port on a non-default profile — poll `/json/version` for it. */
-    private suspend fun awaitDevtoolsUserAgent(client: OkHttpClient, port: Int, timeout: Duration): String? {
+    /** One verified probe: `GET /json/version` on [port] → the browser's User-Agent, or null when nothing answers (dead/stale port, server not up yet). */
+    private fun fetchDevtoolsUserAgent(client: OkHttpClient, port: Int): String? {
+        val body = httpGet(client, "http://127.0.0.1:$port/json/version") ?: return null
+        return runCatching {
+            json.parseToJsonElement(body).jsonObject["User-Agent"]?.jsonPrimitive?.content
+        }.getOrNull()?.takeIf { it.isNotBlank() }
+    }
+
+    /**
+     * Fixed-port fallback verification, same call the discovery loop uses: poll
+     * `GET /json/version` until the relaunched browser answers with its User-Agent —
+     * null only when verification genuinely fails for a launched browser within
+     * [timeout] (nothing ever listened on the port), the one case that may still
+     * surface as "browser did not open a debug port".
+     */
+    private suspend fun awaitVerifiedDevtoolsUserAgent(client: OkHttpClient, port: Int, timeout: Duration): String? {
         val deadline = System.nanoTime() + timeout.toNanos()
         while (System.nanoTime() < deadline) {
             coroutineContext.ensureActive()
-            val body = httpGet(client, "http://127.0.0.1:$port/json/version")
-            val ua = if (body != null) {
-                runCatching {
-                    json.parseToJsonElement(body).jsonObject["User-Agent"]?.jsonPrimitive?.content
-                }.getOrNull()
-            } else {
-                null
-            }
-            if (!ua.isNullOrBlank()) return ua
-            delay(300)
+            fetchDevtoolsUserAgent(client, port)?.let { return it }
+            delay(200)
         }
         return null
     }

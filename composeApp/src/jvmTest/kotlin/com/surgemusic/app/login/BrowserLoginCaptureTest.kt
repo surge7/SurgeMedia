@@ -2,6 +2,7 @@ package com.surgemusic.app.login
 
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import okhttp3.OkHttpClient
 import org.junit.Assume.assumeTrue
 import java.net.InetAddress
 import java.net.ServerSocket
@@ -31,6 +32,15 @@ import kotlin.test.assertTrue
  *   server that sets the tracker cookies. Gated on a Chromium browser being installed
  *   (`CHROME_BIN` overrides the search); runs headless (`--headless=new`) so it works
  *   on windowless CI runners too.
+ * - `capturesCookiesDespiteStaleDevToolsPortFile` runs the same real path against a
+ *   profile pre-seeded with a stale `DevToolsActivePort` — Chrome never deletes that
+ *   file on exit, so with the persistent login profile the previous run's dead port
+ *   survived and broke capture (the 0.4.2 "browser did not open a debug port" bug);
+ *   the same gating and timeout bounds apply.
+ * - `discoveryIgnoresStalePortAndHonoursVerifiedFile` + `devtoolsPortFileParsing`
+ *   unit-test the verified-port discovery loop without a browser, against a fake
+ *   DevTools server: a stale candidate is ignored (not fatal), Chrome's late rewrite
+ *   of the port file is picked up and verified.
  */
 class BrowserLoginCaptureTest {
 
@@ -171,6 +181,135 @@ class BrowserLoginCaptureTest {
         } finally {
             server.close()
         }
+    }
+
+    @Test
+    fun capturesCookiesDespiteStaleDevToolsPortFile() {
+        val browser = BrowserLoginCapture.findChromiumBrowser()
+        assumeTrue(
+            "no Chromium browser found (set CHROME_BIN to force) — skipping real capture test",
+            browser != null || System.getenv("CHROME_BIN") != null,
+        )
+        val resolved = browser ?: Path.of(System.getenv("CHROME_BIN"))
+        // 0.4.2 regression: Chrome writes DevToolsActivePort but never deletes it on
+        // exit, so the persistent login profile keeps the previous run's port alive on
+        // disk. Pre-write a bogus one (port 9 is closed) to simulate that previous run —
+        // capture must clear/ignore it and still find the real browser, not sit 25 s on
+        // the dead port, error with "browser did not open a debug port" and close the
+        // window mid-login. Bounded timeout so a regression fails fast instead of
+        // hanging the suite.
+        val profile = Files.createTempDirectory("surgemusic-login-test")
+        Files.writeString(profile.resolve("DevToolsActivePort"), "9\n/devtools/browser/stale")
+        val server = cookieServer("bb_session=cdp-test-session; Path=/", "cf_clearance=cdp-test-clearance; Path=/")
+        try {
+            val port = server.localPort
+            val statuses = mutableListOf<String>()
+            val result = runBlocking {
+                withTimeout(TimeUnit.SECONDS.toMillis(90)) {
+                    BrowserLoginCapture.capture(
+                        browser = resolved,
+                        loginUrl = "http://127.0.0.1:$port/forum/login.php",
+                        extraArgs = listOf("--headless=new", "--disable-gpu", "--no-sandbox"),
+                        timeout = java.time.Duration.ofSeconds(60),
+                        profileDir = profile,
+                        deleteProfile = true,
+                        onStatus = { statuses.add(it) },
+                    )
+                }
+            }
+            val session = (result as? BrowserLoginCapture.Result.Success)?.session
+            assertNotNull(session, "stale port file must not break capture, got $result (statuses=$statuses)")
+            assertTrue("bb_session=cdp-test-session" in session.cookieHeader, "cookie header: ${session.cookieHeader}")
+            assertTrue("cf_clearance=cdp-test-clearance" in session.cookieHeader, "cookie header: ${session.cookieHeader}")
+            assertTrue("Chrome" in session.userAgent, "user agent: ${session.userAgent}")
+        } finally {
+            server.close()
+        }
+    }
+
+    @Test
+    fun discoveryIgnoresStalePortAndHonoursVerifiedFile() = runBlocking {
+        val client = OkHttpClient()
+        // A dead candidate: bound once to reserve a free port, then closed — nothing answers.
+        val stalePort = ServerSocket(0).use { it.localPort }
+        val profile = Files.createTempDirectory("surgemusic-discovery-test")
+        try {
+            // Stale file only (the pre-fix state of ~/.surgemusic/login-profile): the
+            // dead "previous run" port must not verify, and the loop must keep polling
+            // — it expires with null inside its window, never failing on the candidate.
+            Files.writeString(profile.resolve("DevToolsActivePort"), "$stalePort\n/devtools/browser/stale")
+            val staleOnly = withTimeout(TimeUnit.SECONDS.toMillis(10)) {
+                BrowserLoginCapture.awaitVerifiedDevtoolsEndpoint(client, profile, java.time.Duration.ofMillis(600))
+            }
+            assertNull(staleOnly, "dead stale port must not verify: $staleOnly")
+
+            // Chrome's late rewrite mid-discovery — the exact shape of the 0.4.2 bug:
+            // the stale file is there at launch, the real port lands a few hundred ms
+            // later. The loop must pick up the rewritten file and return the verified
+            // (port, User-Agent) pair.
+            val server = devtoolsVersionServer("DiscoveryTest/1.0 (stale-port regression)")
+            try {
+                thread {
+                    Thread.sleep(300)
+                    Files.writeString(profile.resolve("DevToolsActivePort"), "${server.localPort}\n/devtools/browser/real")
+                }
+                val verified = withTimeout(TimeUnit.SECONDS.toMillis(10)) {
+                    BrowserLoginCapture.awaitVerifiedDevtoolsEndpoint(client, profile, java.time.Duration.ofSeconds(5))
+                }
+                assertEquals(server.localPort, verified?.port, "rewritten live port must win: $verified")
+                assertEquals("DiscoveryTest/1.0 (stale-port regression)", verified?.userAgent)
+            } finally {
+                server.close()
+            }
+        } finally {
+            profile.toFile().deleteRecursively()
+            client.dispatcher.executorService.shutdown()
+        }
+        Unit
+    }
+
+    @Test
+    fun devtoolsPortFileParsing() {
+        val profile = Files.createTempDirectory("surgemusic-portfile-test")
+        try {
+            assertNull(BrowserLoginCapture.devtoolsPortFromFile(profile), "missing file → null")
+            Files.writeString(profile.resolve("DevToolsActivePort"), "57529\n/devtools/browser/abc\n")
+            assertEquals(57529, BrowserLoginCapture.devtoolsPortFromFile(profile), "first line honoured")
+            Files.writeString(profile.resolve("DevToolsActivePort"), " 6080 \n")
+            assertEquals(6080, BrowserLoginCapture.devtoolsPortFromFile(profile), "surrounding space trimmed")
+            Files.writeString(profile.resolve("DevToolsActivePort"), "not-a-port\njunk")
+            assertNull(BrowserLoginCapture.devtoolsPortFromFile(profile), "garbage → null")
+            Files.writeString(profile.resolve("DevToolsActivePort"), "0\n/devtools/browser/x")
+            assertNull(BrowserLoginCapture.devtoolsPortFromFile(profile), "port 0 is never usable")
+        } finally {
+            profile.toFile().deleteRecursively()
+        }
+    }
+
+    /** Minimal fake DevTools server: answers any GET with a `/json/version`-shaped body, then closes. */
+    private fun devtoolsVersionServer(userAgent: String): ServerSocket {
+        val server = ServerSocket(0, 16, InetAddress.getLoopbackAddress())
+        thread(isDaemon = true, name = "devtools-version-server") {
+            while (!server.isClosed) {
+                val socket: Socket = try {
+                    server.accept()
+                } catch (_: Exception) {
+                    break
+                }
+                socket.use { s ->
+                    runCatching {
+                        s.soTimeout = 2000
+                        // Drain the request (a GET fits in one read).
+                        runCatching { s.getInputStream().read(ByteArray(8192)) }
+                        val body = """{"Browser":"FakeChrome/1.0","Protocol-Version":"1.3","User-Agent":"$userAgent"}"""
+                        val response = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n" +
+                            "Content-Length: ${body.length}\r\nConnection: close\r\n\r\n$body"
+                        s.getOutputStream().apply { write(response.toByteArray()); flush() }
+                    }
+                }
+            }
+        }
+        return server
     }
 
     /** Minimal HTTP server: every response sets the given cookies, then closes. */
