@@ -5,11 +5,15 @@ import android.content.Context
 import android.net.Uri
 import android.provider.BaseColumns
 import android.provider.MediaStore
+import android.provider.DocumentsContract
 import androidx.documentfile.provider.DocumentFile
 import com.surgemusic.app.settings.SettingKeys
 import com.surgemusic.app.settings.SettingsStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+
+/** The authority of the primary-volume external storage provider every Files app serves. */
+internal const val EXTERNAL_STORAGE_AUTHORITY = "com.android.externalstorage.documents"
 
 /**
  * Pure grouping logic of the Downloaded tab, extracted so plain JVM unit tests can drive
@@ -163,6 +167,48 @@ class MediaStoreLibrary(
         customTree(MediaFiles.KIND_AUDIO, settings.musicFolder.value),
         customTree(MediaFiles.KIND_VIDEO, settings.videoFolder.value),
     )
+
+    /**
+     * Files-app deep link for [release]'s directory, or null for an unknown rootId — the
+     * externalstorage document Uri of the album dir (the root itself for UNTITLED). The
+     * "Open folder" button's [MediaStoreRevealer] wraps it in an ACTION_VIEW intent with
+     * [DocumentsContract.EXTRA_INITIAL_URI]; the system Files app (and most OEM file
+     * managers) open the folder, everything else just fails the banner.
+     */
+    fun documentUriOf(release: DownloadedRelease): Uri? {
+        builtinRoots.firstOrNull { it.id == release.rootId }?.let { root ->
+            val docId = if (release.title == DownloadedRelease.UNTITLED) {
+                root.prefix.trimEnd('/')
+            } else {
+                root.prefix + release.title
+            }
+            return DocumentsContract.buildDocumentUri(
+                EXTERNAL_STORAGE_AUTHORITY,
+                "primary:$docId",
+            )
+        }
+        // Custom roots: a folder mapped onto a MediaStore root keeps the primary: docId
+        // math; a pure SAF tree exposes the album the finalizer wrote (<tree>/<album>).
+        val kind = if (release.rootId == "movies_custom") MediaFiles.KIND_VIDEO else MediaFiles.KIND_AUDIO
+        val folder = if (release.rootId == "movies_custom") settings.videoFolder.value else settings.musicFolder.value
+        val treeDocId = MediaFiles.treeDocumentIdOf(folder)
+        val storePrefix = treeDocId?.let { MediaFiles.mediaStorePrefixFor(kind, it) }
+        return when {
+            storePrefix != null -> {
+                val docId = if (release.title == DownloadedRelease.UNTITLED) {
+                    storePrefix.trimEnd('/')
+                } else {
+                    storePrefix + release.title
+                }
+                DocumentsContract.buildDocumentUri(EXTERNAL_STORAGE_AUTHORITY, "primary:$docId")
+            }
+            treeDocId != null -> {
+                val sub = if (release.title == DownloadedRelease.UNTITLED) treeDocId else "$treeDocId/${release.title}"
+                DocumentsContract.buildDocumentUri(Uri.parse(folder).authority, sub)
+            }
+            else -> null
+        }
+    }
 
     override suspend fun list(): Result<List<DownloadedRelease>> = runCatching {
         withContext(Dispatchers.IO) {

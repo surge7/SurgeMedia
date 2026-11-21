@@ -9,6 +9,8 @@ import com.surgemusic.app.downloads.DataSyncQuota
 import com.surgemusic.app.downloads.DownloadService
 import com.surgemusic.app.downloads.MediaStoreCleaner
 import com.surgemusic.app.downloads.MediaStoreFinalizer
+import com.surgemusic.app.downloads.MediaStoreMover
+import com.surgemusic.app.downloads.MediaStoreRevealer
 import com.surgemusic.app.downloads.NetworkGate
 import com.surgemusic.app.downloads.isEffectivelyUnmetered
 import com.surgemusic.app.session.KeystoreSessionStore
@@ -127,8 +129,14 @@ actual object AppContainer {
         DownloadsViewModel(downloadManager, MediaStoreCleaner(appContext, settings))
     }
 
-    /** Downloaded tab (finalized files on the media libraries). */
-    val libraryViewModel: LibraryViewModel by lazy { LibraryViewModel(MediaStoreLibrary(appContext, settings)) }
+    /** Downloaded tab (finalized files on the media libraries) + the Files-app deep link. */
+    val libraryViewModel: LibraryViewModel by lazy {
+        val library = MediaStoreLibrary(appContext, settings)
+        LibraryViewModel(
+            library = library,
+            revealRelease = { release -> MediaStoreRevealer(appContext, library).reveal(release) },
+        )
+    }
 
     /**
      * Settings view model for the Settings tab (Task 9): session management + manual import
@@ -142,6 +150,7 @@ actual object AppContainer {
             settings = settings,
             validateSession = { validateSession() },
             pickFolder = { isVideo -> folderPicker?.invoke(isVideo) },
+            moveDownloads = { isVideo, from, to -> MediaStoreMover(appContext).move(isVideo, from, to) },
         )
     }
 

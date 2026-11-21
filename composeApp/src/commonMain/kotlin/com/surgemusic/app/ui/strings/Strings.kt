@@ -104,6 +104,8 @@ interface AppStrings {
     val confirmDeleteAllLibrary: String
     fun deletedFilesFor(n: Int, title: String): String
     fun libraryReadFailed(detail: String?): String
+    val openFolder: String
+    fun openFolderFailed(detail: String?): String
 
     // Media format chips
     val kindAudio: String
@@ -149,6 +151,17 @@ interface AppStrings {
     val videoFolderLabel: String
     val changeFolder: String
     val resetFolder: String
+
+    /** Body of the folder-change dialog: [path] is the new destination (or the default label on reset). */
+    fun folderChangeBody(path: String): String
+
+    /** Checkbox in the folder-change dialog: also move already-downloaded files. */
+    val moveDownloadsCheckbox: String
+
+    /** Storage banner after an optional move: files relocated vs. left in place (name collisions). */
+    fun movedFiles(moved: Int, skipped: Int): String
+
+    fun moveFailed(detail: String?): String
 
     // Torrent file chooser
     val chooseFilesTitle: String
@@ -265,6 +278,8 @@ object EnStrings : AppStrings {
     override val confirmDeleteAllLibrary = "Delete ALL downloaded files from every library? This cannot be undone."
     override fun deletedFilesFor(n: Int, title: String) = "${deletedFiles(n)} — $title"
     override fun libraryReadFailed(detail: String?) = "Could not read the library: ${detail ?: unknownError}"
+    override val openFolder = "Open folder"
+    override fun openFolderFailed(detail: String?) = "Could not open the folder: ${detail ?: unknownError}"
 
     override val kindAudio = "Audio"
     override val kindVideo = "Video"
@@ -311,6 +326,11 @@ object EnStrings : AppStrings {
     override val videoFolderLabel = "Video folder"
     override val changeFolder = "Change"
     override val resetFolder = "Reset"
+    override fun folderChangeBody(path: String) = "New downloads will be saved to:\n$path"
+    override val moveDownloadsCheckbox = "Move downloaded files to the new folder"
+    override fun movedFiles(moved: Int, skipped: Int) =
+        "Moved $moved file(s) to the new folder" + if (skipped > 0) " — skipped $skipped already there" else ""
+    override fun moveFailed(detail: String?) = "Could not move the files: ${detail ?: unknownError}"
 
     override val chooseFilesTitle = "Choose files to download"
     override val addFilesTitle = "Add more files to download"
@@ -440,6 +460,8 @@ object RuStrings : AppStrings {
     override val confirmDeleteAllLibrary = "Удалить ВСЕ скачанные файлы из всех библиотек? Это действие нельзя отменить."
     override fun deletedFilesFor(n: Int, title: String) = "${deletedFiles(n)} — $title"
     override fun libraryReadFailed(detail: String?) = "Не удалось прочитать библиотеку: ${detail ?: unknownError}"
+    override val openFolder = "Открыть папку"
+    override fun openFolderFailed(detail: String?) = "Не удалось открыть папку: ${detail ?: unknownError}"
 
     override val kindAudio = "Аудио"
     override val kindVideo = "Видео"
@@ -486,6 +508,12 @@ object RuStrings : AppStrings {
     override val videoFolderLabel = "Папка для видео"
     override val changeFolder = "Изменить"
     override val resetFolder = "Сбросить"
+    override fun folderChangeBody(path: String) = "Новые загрузки будут сохраняться в:\n$path"
+    override val moveDownloadsCheckbox = "Переместить скачанные файлы в новую папку"
+    override fun movedFiles(moved: Int, skipped: Int) =
+        "Перемещено $moved " + ruPlural(moved, "файл", "файла", "файлов") + " в новую папку" +
+            if (skipped > 0) " — пропущено $skipped (уже есть в новой папке)" else ""
+    override fun moveFailed(detail: String?) = "Не удалось переместить файлы: ${detail ?: unknownError}"
 
     override val chooseFilesTitle = "Выберите файлы для загрузки"
     override val addFilesTitle = "Добавьте файлы к загрузке"

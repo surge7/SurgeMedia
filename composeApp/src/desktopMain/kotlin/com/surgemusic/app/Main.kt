@@ -54,7 +54,13 @@ fun main() {
     // process lifetime — only the JVM-default watch applies; a full OS-language change
     // still needs an app restart there (see DesktopLocaleMonitor).
     AppContainer.startLocaleMonitor()
-    Runtime.getRuntime().addShutdownHook(Thread { AppContainer.stopLocaleMonitor() })
+    AppContainer.startNetworkGate()
+    Runtime.getRuntime().addShutdownHook(
+        Thread {
+            AppContainer.stopLocaleMonitor()
+            AppContainer.stopNetworkGate()
+        },
+    )
 
     // AWT reads the application appearance once, while the toolkit starts, so it has to be
     // set before any window exists. "system" makes the native chrome — and the native menu

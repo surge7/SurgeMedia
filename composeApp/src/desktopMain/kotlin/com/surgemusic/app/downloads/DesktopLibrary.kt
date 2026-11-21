@@ -47,6 +47,16 @@ class DesktopLibrary(private val settings: DesktopSettingsStore) : DownloadedLib
     private fun customOr(custom: String, default: Path): Path =
         if (custom.isBlank()) default else Path.of(custom)
 
+    /**
+     * The directory [release] lives in (its root resolved by the album title; UNTITLED
+     * releases point at the root itself), or null for an unknown rootId. The "Open folder"
+     * button's [DesktopRevealer] consumes this — the same roots [list] enumerates.
+     */
+    fun directoryOf(release: DownloadedRelease): Path? =
+        roots().firstOrNull { it.first == release.rootId }?.let { (_, root, _) ->
+            if (release.title == DownloadedRelease.UNTITLED) root else root.resolve(release.title)
+        }
+
     private fun labels(): Map<String, String> =
         roots().associate { (id, root, _) ->
             id to (display(root) + if (id.endsWith("_legacy")) " (legacy)" else "")

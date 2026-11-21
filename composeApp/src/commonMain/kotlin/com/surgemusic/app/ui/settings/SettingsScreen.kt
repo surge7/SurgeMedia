@@ -10,8 +10,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
@@ -31,12 +36,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.surgemusic.app.AppLanguage
 import com.surgemusic.app.ThemeMode
+import com.surgemusic.app.downloads.MoveOutcome
 import com.surgemusic.app.settings.AppSettings
 import com.surgemusic.app.session.Session
 import com.surgemusic.app.session.SessionRepository
 import com.surgemusic.app.session.formatTimestamp
 import com.surgemusic.app.ui.components.SurgeButton
 import com.surgemusic.app.ui.components.SurgePanel
+import com.surgemusic.app.ui.components.SurgeResultBanner
 import com.surgemusic.app.ui.components.SurgeSectionHeader
 import com.surgemusic.app.ui.components.SurgeSegmentedControl
 import com.surgemusic.app.ui.components.SurgeTextField
@@ -67,10 +74,31 @@ sealed interface ValidationOutcome {
 }
 
 /**
+ * One parked folder change (Settings ▸ Storage): the previous value [from] ("" = built-in
+ * default) and the picked value [to] ("" = back to the built-in default on reset). The
+ * dialog shows the destination and the move checkbox; confirm applies the setting and,
+ * with the box ticked, hands the pair to the platform mover.
+ */
+data class FolderChange(val isVideo: Boolean, val from: String, val to: String)
+
+/**
+ * Outcome of the optional move on a folder change, mapped to localized text by the screen.
+ */
+sealed interface StorageMessage {
+    data class MovedFiles(val moved: Int, val skipped: Int) : StorageMessage
+    data class MoveFailed(val detail: String?) : StorageMessage
+}
+
+/**
  * Settings view model (plan Task 9): session status + log out, manual cookie import,
  * network preferences, and the injected session-validation probe
  * (`client.search(SearchQuery("test"))` in production). Same pattern as [com.surgemusic.app.ui.search.SearchViewModel]:
  * plain class with `StateFlow`s, constructor-injected suspend function, no lifecycle-viewmodel dependency.
+ *
+ * Storage folder changes (Settings ▸ Storage) park a [FolderChange] instead of applying
+ * immediately: the screen shows the confirm dialog with the "move downloaded files"
+ * checkbox, and [confirmFolderChange] applies the setting plus the optional platform move
+ * ([moveDownloads]) whose outcome becomes the storage banner.
  */
 class SettingsViewModel(
     private val sessionRepository: SessionRepository,
@@ -78,6 +106,13 @@ class SettingsViewModel(
     private val validateSession: suspend () -> Result<Unit>,
     /** Platform folder picker: shows the chooser and returns the chosen folder (""→null when cancelled). */
     private val pickFolder: suspend (isVideo: Boolean) -> String? = { null },
+    /**
+     * Platform mover behind the folder-change dialog's move checkbox: relocates what the
+     * finalizer wrote under [from] into [to] (both raw setting values, "" = built-in
+     * default). Defaults to a no-op so tests can drive the VM standalone.
+     */
+    private val moveDownloads: suspend (isVideo: Boolean, from: String, to: String) -> Result<MoveOutcome> =
+        { _, _, _ -> Result.success(MoveOutcome(0, 0)) },
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
@@ -112,21 +147,80 @@ class SettingsViewModel(
         if (url.isNotBlank()) settings.setMirror(url.trim())
     }
 
-    /** Opens the platform folder picker and persists the chosen music folder. */
+    /**
+     * Parked folder change (Settings ▸ Storage) awaiting the confirm dialog; null = none.
+     * Pick/reset park a change, the dialog's confirm applies it (+ optional move).
+     */
+    private val _pendingFolderChange = MutableStateFlow<FolderChange?>(null)
+    val pendingFolderChange: StateFlow<FolderChange?> = _pendingFolderChange.asStateFlow()
+
+    /** Last move outcome (banner); null = nothing to show. Dismiss via [consumeStorageMessage]. */
+    private val _storageMessage = MutableStateFlow<StorageMessage?>(null)
+    val storageMessage: StateFlow<StorageMessage?> = _storageMessage.asStateFlow()
+
+    fun consumeStorageMessage() {
+        _storageMessage.value = null
+    }
+
+    /** Opens the platform folder picker; the pick parks a [FolderChange] for the dialog. */
     fun pickMusicFolder() {
-        scope.launch { pickFolder(false)?.let(settings::setMusicFolder) }
+        scope.launch {
+            val picked = pickFolder(false) ?: return@launch
+            val old = settings.musicFolder.value
+            if (picked == old) return@launch
+            _pendingFolderChange.value = FolderChange(isVideo = false, from = old, to = picked)
+        }
     }
 
-    /** Opens the platform folder picker and persists the chosen video folder. */
+    /** Opens the platform folder picker; the pick parks a [FolderChange] for the dialog. */
     fun pickVideoFolder() {
-        scope.launch { pickFolder(true)?.let(settings::setVideoFolder) }
+        scope.launch {
+            val picked = pickFolder(true) ?: return@launch
+            val old = settings.videoFolder.value
+            if (picked == old) return@launch
+            _pendingFolderChange.value = FolderChange(isVideo = true, from = old, to = picked)
+        }
     }
 
-    /** Drops the custom music folder — finished music returns to the built-in destination. */
-    fun resetMusicFolder() = settings.setMusicFolder("")
+    /** Parks a reset-to-default music folder change for the confirm dialog. */
+    fun resetMusicFolder() {
+        val old = settings.musicFolder.value
+        if (old.isBlank()) return
+        _pendingFolderChange.value = FolderChange(isVideo = false, from = old, to = "")
+    }
 
-    /** Drops the custom video folder — finished video returns to the built-in destination. */
-    fun resetVideoFolder() = settings.setVideoFolder("")
+    /** Parks a reset-to-default video folder change for the confirm dialog. */
+    fun resetVideoFolder() {
+        val old = settings.videoFolder.value
+        if (old.isBlank()) return
+        _pendingFolderChange.value = FolderChange(isVideo = true, from = old, to = "")
+    }
+
+    /** Drops the parked change — the dialog's Cancel path. */
+    fun cancelFolderChange() {
+        _pendingFolderChange.value = null
+    }
+
+    /**
+     * Applies a parked folder change: persists [FolderChange.to] ("" = back to the built-in
+     * default), then — with [moveFiles] ticked — relocates what the finalizer wrote under
+     * [FolderChange.from] via the platform mover; the outcome becomes the storage banner.
+     */
+    fun confirmFolderChange(change: FolderChange, moveFiles: Boolean) {
+        _pendingFolderChange.value = null
+        if (change.isVideo) settings.setVideoFolder(change.to) else settings.setMusicFolder(change.to)
+        if (!moveFiles) return
+        scope.launch {
+            moveDownloads(change.isVideo, change.from, change.to).fold(
+                onSuccess = { outcome ->
+                    _storageMessage.value = StorageMessage.MovedFiles(outcome.moved, outcome.skipped)
+                },
+                onFailure = { e ->
+                    _storageMessage.value = StorageMessage.MoveFailed(e.message ?: e::class.simpleName)
+                },
+            )
+        }
+    }
 
     fun logOut() {
         sessionRepository.clear()
@@ -202,6 +296,9 @@ fun SettingsScreen(
     val videoFolder by viewModel.videoFolder.collectAsState()
     val validating by viewModel.validating.collectAsState()
     val validationStatus by viewModel.validationStatus.collectAsState()
+    val pendingFolderChange by viewModel.pendingFolderChange.collectAsState()
+    val storageMessage by viewModel.storageMessage.collectAsState()
+    val strings = LocalStrings.current
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val twoColumns = maxWidth >= TwoColumnBreakpoint
@@ -214,6 +311,15 @@ fun SettingsScreen(
                     .imePadding()
                     .padding(horizontal = 16.dp, vertical = 8.dp),
             ) {
+                storageMessage?.let { msg ->
+                    SurgeResultBanner(
+                        text = when (msg) {
+                            is StorageMessage.MovedFiles -> strings.movedFiles(msg.moved, msg.skipped)
+                            is StorageMessage.MoveFailed -> strings.moveFailed(msg.detail)
+                        },
+                        onDismiss = viewModel::consumeStorageMessage,
+                    )
+                }
                 if (twoColumns) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -305,7 +411,89 @@ fun SettingsScreen(
                 }
             }
         }
+
+        // Folder-change confirm (Settings ▸ Storage): pick/reset park a FolderChange; this
+        // dialog shows the destination and the move checkbox before anything is applied.
+        pendingFolderChange?.let { change ->
+            FolderChangeDialog(
+                kindLabel = if (change.isVideo) strings.videoFolderLabel else strings.musicFolderLabel,
+                newPath = when {
+                    change.to.isNotBlank() -> change.to
+                    change.isVideo -> viewModel.videoFolderDefaultLabel
+                    else -> viewModel.musicFolderDefaultLabel
+                },
+                onConfirm = { moveFiles -> viewModel.confirmFolderChange(change, moveFiles) },
+                onDismiss = viewModel::cancelFolderChange,
+            )
+        }
     }
+}
+
+/**
+ * Confirmation for a Settings ▸ Storage folder change/reset: shows the destination and the
+ * "move downloaded files" checkbox (default on — the common case is relocating an existing
+ * library). Confirm applies the setting and, ticked, the platform move (skip-and-keep on
+ * name collisions); Cancel drops the parked [FolderChange] without touching anything.
+ */
+@Composable
+private fun FolderChangeDialog(
+    kindLabel: String,
+    newPath: String,
+    onConfirm: (moveFiles: Boolean) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val strings = LocalStrings.current
+    var moveChecked by remember { mutableStateOf(true) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = kindLabel,
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+        },
+        text = {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                Text(
+                    text = strings.folderChangeBody(newPath),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(
+                    modifier = Modifier
+                        .padding(top = 8.dp)
+                        .fillMaxWidth()
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                        ) { moveChecked = !moveChecked },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Checkbox(
+                        checked = moveChecked,
+                        onCheckedChange = { moveChecked = it },
+                        colors = CheckboxDefaults.colors(
+                            checkedColor = MaterialTheme.colorScheme.primary,
+                            checkmarkColor = MaterialTheme.colorScheme.onPrimary,
+                        ),
+                    )
+                    Text(
+                        text = strings.moveDownloadsCheckbox,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 4.dp),
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            SurgeTextButton(text = strings.changeFolder, onClick = { onConfirm(moveChecked) })
+        },
+        dismissButton = {
+            SurgeTextButton(text = strings.cancel, onClick = onDismiss)
+        },
+    )
 }
 
 @Composable

@@ -1,9 +1,12 @@
 package com.surgemusic.app
 
+import com.surgemusic.app.downloads.DesktopDownloadMover
 import com.surgemusic.app.downloads.DesktopFileCleaner
 import com.surgemusic.app.downloads.DesktopFinalizer
 import com.surgemusic.app.downloads.DesktopQueuePersistence
+import com.surgemusic.app.downloads.DesktopRevealer
 import com.surgemusic.app.locale.DesktopLocaleMonitor
+import com.surgemusic.app.network.DesktopNetworkMonitor
 import com.surgemusic.app.session.FileSessionStore
 import com.surgemusic.app.session.SessionRepository
 import com.surgemusic.app.session.SessionVaults
@@ -16,6 +19,7 @@ import com.surgemusic.app.ui.search.SearchViewModel
 import com.surgemusic.app.ui.library.LibraryViewModel
 import com.surgemusic.app.ui.settings.SettingsViewModel
 import com.surgemusic.core.downloads.DownloadManager
+import com.surgemusic.core.downloads.DownloadState
 import com.surgemusic.core.downloads.PreparedTorrent
 import com.surgemusic.core.engine.TorrentEngine
 import com.surgemusic.core.engine.jvm.JLibTorrentEngine
@@ -24,9 +28,14 @@ import com.surgemusic.core.model.SearchResultRow
 import com.surgemusic.core.tracker.TrackerClient
 import com.surgemusic.core.tracker.jvm.RutrackerClient
 import java.nio.file.Path
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
@@ -36,10 +45,11 @@ import kotlinx.coroutines.withContext
  * [TrackerAppFactory]. `engine`, `sessionStore`, `settings`, the search/downloads/
  * settings view models, `downloadManager` and the search→download pipeline are wired.
  *
- * Desktop v1 differences from android (by design): there is no [com.surgemusic.app.downloads.NetworkGate]
- * and no `DownloadService` — downloads run in-process, so the queue lives (and pauses) only
- * while the app does, and nothing starts a foreground notification. `wifiOnly` stays
- * editable in Settings but is not enforced on desktop.
+ * Desktop v1 differences from android (by design): there is no `DownloadService` —
+ * downloads run in-process, so the queue lives (and pauses) only while the app does, and
+ * nothing starts a foreground notification. The Wi-Fi-only setting is enforced through
+ * [startNetworkGate] (the [DesktopNetworkMonitor] poll loop), the desktop twin of
+ * androidMain's NetworkGate pipeline.
  */
 actual object AppContainer {
     val engine: TorrentEngine by lazy { JLibTorrentEngine() }
@@ -71,6 +81,67 @@ actual object AppContainer {
 
     /** Stops the OS-language poll loop (shutdown hook — no exit path leaks it). */
     fun stopLocaleMonitor() = localeMonitor.stop()
+
+    /**
+     * Wi-Fi gate, desktop: combines [DesktopNetworkMonitor]'s default-route sampling with
+     * the `wifiOnly` setting and pauses/resumes the queue — the same pause-and-track /
+     * resume-only-what-we-paused contract as androidMain's NetworkGate, so a manual pause
+     * survives network changes and only gate-paused items come back automatically. An
+     * unknown probe (null) counts as unmetered: never block downloads on our own
+     * ignorance. Started in Main.kt; [stopNetworkGate] runs from the shutdown hook.
+     */
+    private val networkMonitor by lazy { DesktopNetworkMonitor(shouldProbe = { settings.wifiOnly.value }) }
+
+    /** Ids this gate auto-paused (NetworkGate-style self-tracking — no DownloadItem field). */
+    private val gateLock = Any()
+    private val gateAutoPaused = mutableSetOf<String>()
+
+    /** Gate collector job; cancelled by [stopNetworkGate] (shutdown hook). */
+    private var gateJob: Job? = null
+
+    /** Starts the Wi-Fi gate (desktop startup, Main.kt). Idempotent — restarts the collector. */
+    fun startNetworkGate() {
+        stopNetworkGate()
+        gateJob = gateScope.launch {
+            combine(settings.wifiOnly, networkMonitor.unmetered) { wifiOnly, probe ->
+                wifiOnly to (probe ?: true) // probe failed / not yet sampled → unmetered
+            }.collect { (wifiOnly, unmetered) ->
+                when {
+                    // Gate off, or unmetered connectivity: anything the gate parked runs again.
+                    !wifiOnly || unmetered -> resumeGatePaused()
+                    // Metered-only (or offline) with Wi-Fi-only on: park the active downloads.
+                    else -> {
+                        val ids = downloadManager.items.value
+                            .filter { it.state == DownloadState.DOWNLOADING }
+                            .map { it.request.id }
+                        if (ids.isEmpty()) return@collect
+                        synchronized(gateLock) { gateAutoPaused += ids }
+                        downloadManager.pauseAll()
+                        println("SurgeGate: paused ${ids.size} item(s) on a metered-only connection")
+                    }
+                }
+            }
+        }
+    }
+
+    /** Cancels the gate collector and the monitor's poll loop (shutdown hook). */
+    fun stopNetworkGate() {
+        gateJob?.cancel()
+        gateJob = null
+        networkMonitor.stop()
+    }
+
+    /** Resumes exactly the ids this gate auto-paused (the manager's resume guard no-ops the rest). */
+    private fun resumeGatePaused() {
+        val ids = synchronized(gateLock) { gateAutoPaused.toList() }
+        if (ids.isEmpty()) return
+        synchronized(gateLock) { gateAutoPaused.clear() }
+        ids.forEach { downloadManager.resume(it) }
+        println("SurgeGate: resumed ${ids.size} item(s)")
+    }
+
+    /** Gate collector scope — Dispatchers.IO (daemon threads) so no exit path is blocked. */
+    private val gateScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     /**
      * Tracker client singleton (the [TrackerClient] seam — mirror-rebuild + session
@@ -116,7 +187,13 @@ actual object AppContainer {
     }
 
     /** Downloaded tab (finalized files on the media libraries). */
-    val libraryViewModel: LibraryViewModel by lazy { LibraryViewModel(DesktopLibrary(settings)) }
+    val libraryViewModel: LibraryViewModel by lazy {
+        val library = DesktopLibrary(settings)
+        LibraryViewModel(
+            library = library,
+            revealRelease = { release -> DesktopRevealer(library).reveal(release) },
+        )
+    }
 
     /**
      * Settings view model for the Settings tab: session management + manual import over
@@ -136,6 +213,7 @@ actual object AppContainer {
                     )
                 }
             },
+            moveDownloads = { isVideo, from, to -> DesktopDownloadMover().move(isVideo, from, to) },
         )
     }
 

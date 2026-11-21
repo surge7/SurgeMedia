@@ -59,6 +59,9 @@ sealed interface LibraryMessage {
     data class DeletedRelease(val count: Int, val title: String) : LibraryMessage
     data class DeleteFailed(val detail: String?) : LibraryMessage
     data class RefreshFailed(val detail: String?) : LibraryMessage
+
+    /** The platform reveal (Finder/Explorer/Files app) failed — [detail] is the raw cause. */
+    data class OpenFolderFailed(val detail: String?) : LibraryMessage
 }
 
 /**
@@ -66,8 +69,16 @@ sealed interface LibraryMessage {
  * libraries, read through the platform [DownloadedLibrary] seam — independent of the
  * transfer history ([core DownloadManager] items are in-memory and vanish on restart).
  * Plain class with `StateFlow`s on `Dispatchers.Main`, same shape as DownloadsViewModel.
+ *
+ * [revealRelease] is the platform seam behind the card's "Open folder" button: opens the
+ * release's directory in the OS file manager (desktop: Finder/Explorer/xdg-open; android:
+ * the system Files app deep-linked to the album dir). Defaults to a no-op so tests can
+ * drive the VM standalone; a failure surfaces as [LibraryMessage.OpenFolderFailed].
  */
-class LibraryViewModel(private val library: DownloadedLibrary) {
+class LibraryViewModel(
+    private val library: DownloadedLibrary,
+    private val revealRelease: suspend (DownloadedRelease) -> Result<Unit> = { Result.success(Unit) },
+) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     private val _releases = MutableStateFlow<List<DownloadedRelease>>(emptyList())
@@ -95,6 +106,15 @@ class LibraryViewModel(private val library: DownloadedLibrary) {
                 },
             )
             _loading.value = false
+        }
+    }
+
+    /** Opens [release]'s folder in the OS file manager; a failure flashes the banner. */
+    fun open(release: DownloadedRelease) {
+        scope.launch {
+            revealRelease(release).onFailure { e ->
+                flash(LibraryMessage.OpenFolderFailed(e.message ?: e::class.simpleName))
+            }
         }
     }
 
@@ -156,9 +176,10 @@ fun LibraryScreen(
                     text = when (msg) {
                         is LibraryMessage.DeletedFiles -> strings.deletedFiles(msg.count)
                         is LibraryMessage.DeletedRelease -> strings.deletedFilesFor(msg.count, msg.title)
-                        is LibraryMessage.DeleteFailed -> strings.deleteFailed(msg.detail)
-                        is LibraryMessage.RefreshFailed -> strings.libraryReadFailed(msg.detail)
-                    },
+                is LibraryMessage.DeleteFailed -> strings.deleteFailed(msg.detail)
+                is LibraryMessage.RefreshFailed -> strings.libraryReadFailed(msg.detail)
+                is LibraryMessage.OpenFolderFailed -> strings.openFolderFailed(msg.detail)
+            },
                     onDismiss = viewModel::consumeMessage,
                 )
             }
@@ -220,6 +241,7 @@ fun LibraryScreen(
                     items(releases, key = { "${it.rootId}:${it.title}" }) { release ->
                         ReleaseCard(
                             release = release,
+                            onOpenFolder = { viewModel.open(release) },
                             onDelete = { pendingDelete = release },
                         )
                     }
@@ -267,10 +289,11 @@ private fun libraryKindDisplay(label: String, strings: AppStrings): String = whe
     else -> label
 }
 
-/** Card for one finalized release: title, kind chip, location · files · size, Delete. */
+/** Card for one finalized release: title, kind chip, location · files · size, Open folder / Delete. */
 @Composable
 private fun ReleaseCard(
     release: DownloadedRelease,
+    onOpenFolder: () -> Unit,
     onDelete: () -> Unit,
 ) {
     val strings = LocalStrings.current
@@ -307,9 +330,14 @@ private fun ReleaseCard(
         Row(modifier = Modifier.padding(top = 8.dp)) {
             Spacer(Modifier.weight(1f))
             SurgeTextButton(
+                text = strings.openFolder,
+                onClick = onOpenFolder,
+            )
+            SurgeTextButton(
                 text = strings.delete,
                 onClick = onDelete,
                 tint = MaterialTheme.colorScheme.error,
+                modifier = Modifier.padding(start = 16.dp),
             )
         }
     }
