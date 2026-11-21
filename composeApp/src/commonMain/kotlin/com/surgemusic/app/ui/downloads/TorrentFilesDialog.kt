@@ -5,7 +5,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import com.surgemusic.app.ui.components.SurgeTextButton
 import com.surgemusic.app.ui.strings.LocalStrings
 import com.surgemusic.core.downloads.TorrentNode
+import com.surgemusic.core.downloads.allFolderPaths
 import com.surgemusic.core.downloads.buildTorrentTree
 import com.surgemusic.core.downloads.fileIndices
 import com.surgemusic.core.engine.TorrentFileInfo
@@ -59,7 +60,8 @@ private sealed interface TreeRow {
  *
  * Files are shown as a folder tree — albums usually live in one folder each, so checking
  * the folder row selects (or adds) the whole album without per-file work. Folder rows
- * cascade into their children with a tri-state checkbox; the first level starts expanded.
+ * cascade into their children with a tri-state checkbox; every folder starts expanded so
+ * nested albums (e.g. a "collection of 2 releases") show all tracks up front.
  * Confirm requires a non-empty *new* selection.
  */
 @Composable
@@ -74,12 +76,15 @@ fun TorrentFilesDialog(
     val strings = LocalStrings.current
     val selected = remember(files, lockedIndices) {
         mutableStateMapOf<Int, Boolean>().apply {
-            files.forEach { put(it.index, it.index in lockedIndices) }
+            // Initial download (no locked): every file checked. Add-files: only already
+            // downloaded indices stay checked; free ones start off so the user picks adds.
+            val selectAllFree = lockedIndices.isEmpty()
+            files.forEach { put(it.index, selectAllFree || it.index in lockedIndices) }
         }
     }
     val tree = remember(files) { buildTorrentTree(files) }
     var expandedFolders by remember(files) {
-        mutableStateOf(tree.mapNotNull { (it as? TorrentNode.Folder)?.path }.toSet())
+        mutableStateOf(allFolderPaths(tree))
     }
     val freeFiles = remember(files, lockedIndices) { files.filter { it.index !in lockedIndices } }
     val newSelected = freeFiles.filter { selected[it.index] == true }
@@ -140,15 +145,27 @@ fun TorrentFilesDialog(
                         modifier = Modifier.padding(start = 16.dp),
                     )
                 }
+                // LazyColumn with a *fixed* height (not heightIn(max)): AlertDialog's text
+                // slot has loose constraints, so heightIn lets LazyColumn shrink-wrap the
+                // first rows and never scroll — collections look incomplete. Fixed height
+                // gives a real viewport. Prefer LazyColumn over Column+verticalScroll so a
+                // fully-expanded discography (hundreds of checkbox rows) only composes
+                // on-screen items; composing the whole tree at once has crashed the macOS
+                // AWT/Skiko EDT (SIGBUS / null deref, empty JIT frames).
                 LazyColumn(
-                    modifier = Modifier.padding(top = 8.dp).heightIn(max = 340.dp),
+                    modifier = Modifier
+                        .padding(top = 8.dp)
+                        .height(360.dp),
                 ) {
-                    items(rows, key = { row ->
-                        when (row) {
-                            is TreeRow.FolderRow -> "f:${row.node.path}"
-                            is TreeRow.LeafRow -> "i:${row.node.file.index}"
-                        }
-                    }) { row ->
+                    items(
+                        items = rows,
+                        key = { row ->
+                            when (row) {
+                                is TreeRow.FolderRow -> "f:${row.node.path}"
+                                is TreeRow.LeafRow -> "i:${row.node.file.index}"
+                            }
+                        },
+                    ) { row ->
                         when (row) {
                             is TreeRow.FolderRow -> {
                                 val indices = folderIndices(row.node)
@@ -163,6 +180,7 @@ fun TorrentFilesDialog(
                                     row = row,
                                     state = state,
                                     expanded = row.node.path in expandedFolders,
+                                    fileCountLabel = strings.fileCount(row.node.fileCount),
                                     onToggleExpand = {
                                         expandedFolders = if (row.node.path in expandedFolders) {
                                             expandedFolders - row.node.path
@@ -212,6 +230,7 @@ private fun FolderRowView(
     row: TreeRow.FolderRow,
     state: ToggleableState,
     expanded: Boolean,
+    fileCountLabel: String,
     onToggleExpand: () -> Unit,
     onToggleSelect: () -> Unit,
 ) {
@@ -251,7 +270,7 @@ private fun FolderRowView(
                 .weight(1f),
         )
         Text(
-            text = SizeParser.formatBytes(row.node.sizeBytes),
+            text = "$fileCountLabel · ${SizeParser.formatBytes(row.node.sizeBytes)}",
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(start = 12.dp),

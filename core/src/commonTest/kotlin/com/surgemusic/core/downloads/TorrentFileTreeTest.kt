@@ -87,4 +87,34 @@ class TorrentFileTreeTest {
         assertTrue(tree.all { it is TorrentNode.File })
         assertEquals(setOf(0, 1), tree.flatMap { it.fileIndices() }.toSet())
     }
+
+    @Test
+    fun allFolderPathsIncludesNestedAlbums() {
+        val tree = buildTorrentTree(
+            listOf(
+                file(0, "Collection/2024 - Single/01.mp3"),
+                file(1, "Collection/2024 - EP/01.mp3"),
+                file(2, "Collection/2024 - EP/02.mp3"),
+                file(3, "Collection/cover.jpg"),
+            ),
+        )
+        assertEquals(
+            setOf("Collection", "Collection/2024 - Single", "Collection/2024 - EP"),
+            allFolderPaths(tree),
+        )
+    }
+
+    @Test
+    fun backslashPathsNestLikeForwardSlash() {
+        val tree = buildTorrentTree(
+            listOf(
+                file(0, "Album\\01.flac", 10),
+                file(1, "Album\\02.flac", 20),
+            ),
+        )
+        val album = assertIs<TorrentNode.Folder>(tree.single())
+        assertEquals("Album", album.name)
+        assertEquals(2, album.fileCount)
+        assertEquals(setOf(0, 1), album.fileIndices())
+    }
 }

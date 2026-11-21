@@ -42,6 +42,24 @@ fun TorrentNode.fileIndices(): Set<Int> = when (this) {
 }
 
 /**
+ * Every folder [TorrentNode.Folder.path] under [nodes], recursively — used by the file
+ * chooser to start fully expanded so nested albums aren't hidden behind collapsed rows.
+ */
+fun allFolderPaths(nodes: List<TorrentNode>): Set<String> {
+    val paths = mutableSetOf<String>()
+    fun walk(list: List<TorrentNode>) {
+        for (node in list) {
+            if (node is TorrentNode.Folder) {
+                paths += node.path
+                walk(node.children)
+            }
+        }
+    }
+    walk(nodes)
+    return paths
+}
+
+/**
  * Folds [files] into [TorrentNode]s. Siblings are ordered folders first, then files,
  * both case-insensitive by name — the stable order a chooser displays. Loose files at
  * the torrent root sit at the top level alongside folder roots.
@@ -55,7 +73,9 @@ fun buildTorrentTree(files: List<TorrentFileInfo>): List<TorrentNode> {
     val root = DirBuilder("", "")
     for (file in files) {
         var dir = root
-        val segments = file.path.split('/')
+        // jlibtorrent may return OS separators; normalize so Windows-style '\' still nests.
+        val segments = file.path.replace('\\', '/').split('/').filter { it.isNotEmpty() }
+        if (segments.isEmpty()) continue
         for (i in 0 until segments.lastIndex) {
             val name = segments[i]
             val path = if (dir.path.isEmpty()) name else "${dir.path}/$name"
@@ -64,10 +84,13 @@ fun buildTorrentTree(files: List<TorrentFileInfo>): List<TorrentNode> {
         dir.leafs += file
     }
 
+    fun leafName(file: TorrentFileInfo): String =
+        file.path.replace('\\', '/').substringAfterLast('/')
+
     fun DirBuilder.toFolder(): TorrentNode.Folder {
         val children = dirs.values.map { it.toFolder() }.sortedBy { it.name.lowercase() } +
             leafs
-                .map { TorrentNode.File(it.path.substringAfterLast('/'), it) }
+                .map { TorrentNode.File(leafName(it), it) }
                 .sortedBy { it.name.lowercase() }
         return TorrentNode.Folder(
             name = name,
@@ -80,6 +103,6 @@ fun buildTorrentTree(files: List<TorrentFileInfo>): List<TorrentNode> {
 
     return root.dirs.values.map { it.toFolder() }.sortedBy { it.name.lowercase() } +
         root.leafs
-            .map { TorrentNode.File(it.path.substringAfterLast('/'), it) }
+            .map { TorrentNode.File(leafName(it), it) }
             .sortedBy { it.name.lowercase() }
 }
