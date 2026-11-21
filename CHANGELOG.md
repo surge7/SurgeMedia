@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Windows: album names Windows cannot store**: a release titled exactly a reserved device
+  name (CON, AUX, NUL, COM1…) could never be moved into the library on Windows — the finalize
+  failed permanently for the whole batch. Reserved names now get a trailing underscore; on
+  macOS/Android nothing changes.
+- **Windows: sign-in browser closes gracefully**: the capture browser was force-terminated
+  on Windows (`TerminateProcess`), skipping Chromium's clean-shutdown cookie flush — the
+  kept login profile could miss the just-issued session/challenge cookies, making Cloudflare
+  retries cold. The browser now gets a WM_CLOSE close first (macOS unchanged: SIGTERM was
+  already graceful).
 - **Search filters**: results can be narrowed by format (Audio / Video / Books) and, within
   Audio, by quality (Any / Lossless / Lossy) — the same title classification the row chips display,
   applied client-side over already-loaded pages (no re-fetches). Unclassifiable audio stays
