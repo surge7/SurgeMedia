@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **Search filters**: results can be narrowed by format (Audio / Video / Books) and, within
+  Audio, by quality (Any / Lossless / Lossy) — the same title classification the row chips display,
+  applied client-side over already-loaded pages (no re-fetches). Unclassifiable audio stays
+  visible under a quality filter, so rows never silently vanish.
+- **Torrent file chooser**: every folder starts expanded (nested album collections show all
+  tracks up front), folder rows show a file count next to the size, backslash paths from the
+  engine now nest correctly, and initial downloads check every file instead of none. The
+  dialog scrolls properly again (fixed-height viewport; composing a fully-expanded
+  discography at once had crashed the macOS UI thread).
+- **Build**: all modules pin the Temurin JDK 21 toolchain (the jpackaged runtime is jlinked
+  from it), auto-provisioned via the foojay resolver when absent.
+
 ## 0.4.3 (2026-11-09)
 
 - **Fixed the desktop sign-in losing the browser**: Chrome writes its DevTools port to
