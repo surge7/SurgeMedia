@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.5.0 (2026-11-21)
+
 - **"Open folder" on Downloaded cards**: every release card gains a button next to Delete
   that opens the file manager right where its files live — Finder reveals and selects the
   album folder on macOS, Explorer highlights it on Windows (`/select,`), Linux opens it
