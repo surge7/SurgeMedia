@@ -1,5 +1,7 @@
 import org.gradle.api.tasks.testing.Test
 import org.gradle.testretry.TestRetryTaskExtension
+import org.gradle.jvm.toolchain.JavaLanguageVersion
+import org.gradle.jvm.toolchain.JvmVendorSpec
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.jetbrains.compose.desktop.application.dsl.TargetFormat
 
@@ -79,7 +81,15 @@ kotlin {
             implementation(libs.kotlinx.coroutines.test)
         }
     }
-    jvmToolchain(21)
+    // Vendor-pin the toolchain: the jpackaged runtime is jlinked from this JDK, and the
+    // Homebrew openjdk@21 build crashed natively on macOS 27.2 (kernel-killed null-check
+    // traps in JIT code — see SurgeMedia-*.ips, Nov 2026). Temurin is what CI builds with,
+    // so this also removes the local-vs-CI runtime difference. The foojay resolver in
+    // settings.gradle.kts provisions it when absent.
+    jvmToolchain {
+        languageVersion = JavaLanguageVersion.of(21)
+        vendor = JvmVendorSpec.ADOPTIUM
+    }
 }
 
 // Retry the real-Chromium jvmTest (BrowserLoginCaptureTest) against CI browser flake.

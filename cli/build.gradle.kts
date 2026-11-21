@@ -1,8 +1,17 @@
+import org.gradle.jvm.toolchain.JavaLanguageVersion
+import org.gradle.jvm.toolchain.JvmVendorSpec
+
 plugins {
     alias(libs.plugins.kotlin.jvm)
     application
 }
-kotlin { jvmToolchain(21) }
+// Temurin like :composeApp/:core — one JDK build across all modules.
+kotlin {
+    jvmToolchain {
+        languageVersion = JavaLanguageVersion.of(21)
+        vendor = JvmVendorSpec.ADOPTIUM
+    }
+}
 dependencies {
     implementation(project(":core"))
     implementation(libs.kotlinx.coroutines.core)

@@ -1,5 +1,7 @@
 import org.gradle.api.tasks.testing.Test
 import org.gradle.testretry.TestRetryTaskExtension
+import org.gradle.jvm.toolchain.JavaLanguageVersion
+import org.gradle.jvm.toolchain.JvmVendorSpec
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 // Host OS selector for the desktop jlibtorrent native, below. Values: "mac" | "windows" | "linux".
@@ -77,7 +79,12 @@ kotlin {
             implementation(libs.mockwebserver)
         }
     }
-    jvmToolchain(21)
+    // Temurin like :composeApp (whose jpackaged runtime is the crash-prone Homebrew
+    // build's sibling — see the note there); keeps every module on one JDK build.
+    jvmToolchain {
+        languageVersion = JavaLanguageVersion.of(21)
+        vendor = JvmVendorSpec.ADOPTIUM
+    }
 }
 
 // Retry the native-driving jvmTest (EngineSmokeTest) — CI occasionally flakes on the
