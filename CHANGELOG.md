@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+- **"Open folder" on Downloaded cards**: every release card gains a button next to Delete
+  that opens the file manager right where its files live — Finder reveals and selects the
+  album folder on macOS, Explorer highlights it on Windows (`/select,`), Linux opens it
+  via `xdg-open` (AWT Desktop fallback); Android deep-links the system Files app into the
+  album directory. Failures (folder gone, no file manager) banner instead of failing
+  silently.
+- **Move downloads when changing folders**: Settings ▸ Storage Change/Reset now shows a
+  confirm dialog with a "Move downloaded files to the new folder" checkbox (ticked by
+  default). Tick it and the existing albums relocate to the new destination — provider
+  moves on Android (`DocumentsContract.moveDocument`, MediaStore entries stay in sync,
+  stream-copy fallback), `Files.move` on desktop; a file already present in the target
+  is never overwritten (skip-and-keep) and the banner reports moved/skipped counts. Cover
+  art keeps its own collection and stays put; untick the box and only future downloads
+  change destination — nothing moves.
+- **Wi-Fi-only actually enforced on desktop**: the toggle used to be desktop decoration
+  ("editable but not enforced"); a new 15s poll of the default-route interface type
+  (macOS `route`+`networksetup`, Windows PowerShell `Get-NetRoute`/`Get-NetAdapter`,
+  Linux `/proc/net/route`+`/sys`) now pauses the queue on metered-only/offline links and
+  resumes when Wi-Fi/LAN returns — the same pause-and-track contract as Android, so
+  manual pauses survive and only gate-paused items auto-resume. A failed probe never
+  blocks downloads.
 - **Desktop rail gets a brand mark**: the floating accent bar above the navigation rail (an
   anchor-less stray line) is replaced with the waveform glyph from the launcher icon, drawn
   in the theme's primary color with a soft glow — the rail now opens with the brand instead
