@@ -59,4 +59,20 @@ class AlbumNamesTest {
         // Only leading dots are stripped (Windows trailing-dot handling is out of scope).
         assertEquals("name...", sanitizeAlbumName("name..."))
     }
+
+    @Test
+    fun windowsReservedDeviceNamesGetSuffix() {
+        // CON/PRN/AUX/NUL/COM1-9/LPT1-9 can never be created as NTFS directory names —
+        // finalize would fail the whole batch permanently — so they get a trailing "_"
+        // like the illegal characters. Case-insensitive, whitespace included.
+        for (reserved in listOf("CON", "PRN", "AUX", "NUL", "COM1", "COM9", "LPT1", "LPT9")) {
+            assertEquals("${reserved}_", sanitizeAlbumName(reserved), "name=$reserved")
+            assertEquals("${reserved.lowercase()}_", sanitizeAlbumName(reserved.lowercase()), "lowercase name=$reserved")
+            assertEquals("${reserved.lowercase()}_", sanitizeAlbumName("  ${reserved.lowercase()}  "), "padded name=$reserved")
+        }
+        // Names that merely start with (or contain) a reserved token are fine as-is.
+        assertEquals("concert", sanitizeAlbumName("concert"))
+        assertEquals("auxiliary", sanitizeAlbumName("auxiliary"))
+        assertEquals("null hypothesis", sanitizeAlbumName("null hypothesis"))
+    }
 }
