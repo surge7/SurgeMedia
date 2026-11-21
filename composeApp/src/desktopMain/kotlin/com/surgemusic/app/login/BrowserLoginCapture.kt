@@ -1,5 +1,6 @@
 package com.surgemusic.app.login
 
+import com.surgemusic.app.IsWindows
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
@@ -71,6 +72,12 @@ object BrowserLoginCapture {
 
     /** Continuous challenge-title duration after which [capture] reports a loop via [onChallengeLoop]. */
     private val challengeLoopAfter: Duration = Duration.ofSeconds(60)
+
+    /** `taskkill` exit codes meaning the graceful close was accepted or the browser is already gone. */
+    private val gracefulCloseExitCodes = setOf(0, 128)
+
+    /** How long a WM_CLOSE-accepted Chromium gets to shut down cleanly before the hard kill. */
+    private const val gracefulCloseTimeoutNanos = 5_000_000_000L
 
     /**
      * First Chromium-based browser found, in preference order (Chrome, Edge, Yandex,
@@ -342,8 +349,28 @@ object BrowserLoginCapture {
         return null
     }
 
-    /** destroy(), up to ~2s of waiting, then destroyForcibly — shared by cleanup and the fallback relaunch. */
+    /**
+     * Closes the capture browser. On Windows `destroy()` is TerminateProcess — no
+     * WM_CLOSE, so Chromium skips the clean-shutdown cookie flush into the persistent
+     * login profile — so a graceful `taskkill` (no `/F`) goes first: exit 0 = close
+     * accepted, 128 = already gone; on acceptance we wait for the natural exit before
+     * falling through to destroy()/destroyForcibly. POSIX `destroy()` is SIGTERM, which
+     * Chromium already treats as clean. Shared by cleanup and the fallback relaunch.
+     */
     private suspend fun stopProcess(process: Process) {
+        if (IsWindows) {
+            val requested = runCatching {
+                val taskkill = ProcessBuilder("taskkill", "/pid", process.pid().toString()).start()
+                taskkill.waitFor(2, TimeUnit.SECONDS) && taskkill.exitValue() in gracefulCloseExitCodes
+            }.getOrDefault(false)
+            if (requested) {
+                val deadline = System.nanoTime() + gracefulCloseTimeoutNanos
+                while (process.isAlive && System.nanoTime() < deadline) {
+                    delay(100)
+                }
+                if (!process.isAlive) return
+            }
+        }
         runCatching { process.destroy() }
         val killDeadline = System.nanoTime() + 2_000_000_000L
         while (process.isAlive && System.nanoTime() < killDeadline) {
