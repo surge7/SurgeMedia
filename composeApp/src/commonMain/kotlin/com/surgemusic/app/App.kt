@@ -5,9 +5,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Search
@@ -43,6 +41,7 @@ import androidx.compose.ui.unit.dp
 import com.surgemusic.app.session.SessionRepository
 import com.surgemusic.app.ui.back.PlatformBackHandler
 import com.surgemusic.app.ui.components.SurgeSnackbarHost
+import com.surgemusic.app.ui.components.SurgeWaveformMark
 import com.surgemusic.app.ui.components.ScanlineVerticalDivider
 import com.surgemusic.app.ui.details.DetailsPanePlaceholder
 import com.surgemusic.app.ui.details.DetailsScreen
@@ -380,12 +379,14 @@ fun App(
                             if (!showLogin && (twoPane || selectedRow == null)) {
                                 NavigationRail(
                                     containerColor = Color.Transparent,
+                                    // Wrap-content only: the rail's header slot is NOT width-
+                                    // constrained (the rail itself is widthIn(min=80dp)), so a
+                                    // fillMaxWidth child here would stretch the rail across the
+                                    // whole window and leave the content pane zero-width. The
+                                    // rail centers this slot horizontally on its own.
                                     header = {
-                                        Box(
-                                            modifier = Modifier
-                                                .width(2.dp)
-                                                .height(24.dp)
-                                                .background(MaterialTheme.colorScheme.primary),
+                                        SurgeWaveformMark(
+                                            modifier = Modifier.padding(top = 4.dp, bottom = 8.dp),
                                         )
                                     },
                                 ) {

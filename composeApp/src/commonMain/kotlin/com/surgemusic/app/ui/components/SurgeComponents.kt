@@ -1,5 +1,6 @@
 package com.surgemusic.app.ui.components
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -42,6 +44,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -346,6 +350,43 @@ fun ScanlineVerticalDivider(modifier: Modifier = Modifier) {
                 )
             },
     )
+}
+
+/**
+ * Small waveform "surge" mark — the brand glyph from the launcher icon (flat → spike → flat
+ * → rise) drawn as a rounded polyline in the primary color with a soft glow pass behind it,
+ * echoing the icon's neon layers. Gives the NavigationRail header a brand anchor so the rail
+ * opens with the mark instead of a bare accent bar.
+ */
+@Composable
+fun SurgeWaveformMark(modifier: Modifier = Modifier) {
+    val accent = MaterialTheme.colorScheme.primary
+    // Normalized from the launcher-icon path (design/icons): baseline flat, spike, flat,
+    // rising surge to the top-right corner.
+    val points = remember {
+        listOf(
+            0.00f to 1.00f,
+            0.15f to 1.00f,
+            0.35f to 0.41f,
+            0.55f to 1.00f,
+            0.69f to 1.00f,
+            0.88f to 0.26f,
+            1.00f to 0.00f,
+        )
+    }
+    Canvas(modifier = modifier.size(width = 32.dp, height = 16.dp)) {
+        val line = Path().apply {
+            points.forEachIndexed { index, (nx, ny) ->
+                val x = nx * size.width
+                // Inset vertically so the round caps don't sit flush against the canvas edge;
+                // the glow pass overflows the bounds by design (no clip) like a neon halo.
+                val y = ny * (size.height - 4.dp.toPx()) + 2.dp.toPx()
+                if (index == 0) moveTo(x, y) else lineTo(x, y)
+            }
+        }
+        drawPath(line, accent.copy(alpha = 0.25f), style = Stroke(width = 7.dp.toPx(), cap = StrokeCap.Round))
+        drawPath(line, accent, style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round))
+    }
 }
 
 /**
