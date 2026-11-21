@@ -1,5 +1,7 @@
 package com.surgemusic.app.ui.search
 
+import com.surgemusic.core.model.MediaInfo
+import com.surgemusic.core.model.MediaKind
 import com.surgemusic.core.model.SearchResultPage
 import com.surgemusic.core.model.SearchResultRow
 import com.surgemusic.core.tracker.TrackerError
@@ -26,6 +28,9 @@ sealed interface SearchUiState {
 
 /** Client-side sort modes for loaded search results (no server-side `o=`/`s=` params); labels live in the UI. */
 enum class SearchSort { RELEVANCE, SEEDS, SIZE, DATE, TITLE }
+
+/** Audio-quality filter arm; only meaningful when the format filter is [MediaKind.AUDIO]. */
+enum class AudioQuality { LOSSLESS, LOSSY }
 
 /** 3-letter month abbreviations (Russian first, Latin aliases) → month number; matched lowercased. */
 private val MONTHS: Map<String, Int> = buildMap {
@@ -86,6 +91,28 @@ class SearchViewModel(
     private val _sort = MutableStateFlow(SearchSort.RELEVANCE)
     val sort: StateFlow<SearchSort> = _sort.asStateFlow()
 
+    /** `null` = show every format (the All chip). */
+    private val _filterFormat = MutableStateFlow<MediaKind?>(null)
+    val formatFilter: StateFlow<MediaKind?> = _filterFormat.asStateFlow()
+
+    /** `null` = any audio quality (the Any chip). Only surfaced when the format filter is AUDIO. */
+    private val _filterAudioQuality = MutableStateFlow<AudioQuality?>(null)
+    val audioQualityFilter: StateFlow<AudioQuality?> = _filterAudioQuality.asStateFlow()
+
+    /**
+     * [results] filtered client-side by the current format/quality filters, then sorted by
+     * the current [SearchSort]; [results] itself stays in raw tracker (relevance) order as
+     * pages append. RELEVANCE keeps that original order because `sortedWith` is stable and
+     * its comparator reports all rows equal. No re-fetches — same client-side trade-off as
+     * the sort.
+     */
+    val visibleResults: StateFlow<List<SearchResultRow>> =
+        combine(results, _sort, _filterFormat, _filterAudioQuality) { rows, sort, format, audio ->
+            rows
+                .filter { matchesFilter(it, format, audio) }
+                .sortedWith(comparatorFor(sort))
+        }.stateIn(scope, SharingStarted.Eagerly, emptyList())
+
     /**
      * [results] re-sorted client-side by the current [SearchSort]; [results] itself stays in
      * raw tracker (relevance) order as pages append. RELEVANCE keeps that original order
@@ -119,9 +146,23 @@ class SearchViewModel(
         _query.value = value
     }
 
-    /** Switch the client-side sort; [sortedResults] recomputes over already-loaded pages, no re-fetch. */
+    /** Switch the client-side sort; [visibleResults] recomputes over already-loaded pages, no re-fetch. */
     fun setSort(s: SearchSort) {
         _sort.value = s
+    }
+
+    /**
+     * Set the format filter (`null` = All). Leaving AUDIO clears the audio-quality arm so a
+     * stale Lossless/Lossy pick never silently re-applies when Audio is re-selected.
+     */
+    fun setFilterFormat(kind: MediaKind?) {
+        _filterFormat.value = kind
+        if (kind != MediaKind.AUDIO) _filterAudioQuality.value = null
+    }
+
+    /** Set the audio-quality filter arm (`null` = Any). */
+    fun setFilterAudioQuality(quality: AudioQuality?) {
+        _filterAudioQuality.value = quality
     }
 
     fun search() {
@@ -200,5 +241,23 @@ class SearchViewModel(
         SearchSort.DATE -> compareByDescending<SearchResultRow> { parseRutrackerDate(it.dateText) ?: Long.MIN_VALUE }
             .thenBy { it.topicId }
         SearchSort.TITLE -> compareBy<SearchResultRow> { it.title.lowercase() }.thenBy { it.topicId }
+    }
+
+    /**
+     * Client-side row predicate: [MediaInfo.fromTitle] classifies each row (the same
+     * classification the row chips display), format compares [MediaKind]s, quality applies
+     * to audio rows only — unclassifiable audio (`MediaInfo.lossless == null`) stays visible
+     * rather than silently vanishing under a quality filter.
+     */
+    private fun matchesFilter(row: SearchResultRow, format: MediaKind?, audio: AudioQuality?): Boolean {
+        if (format == null && audio == null) return true
+        val info = MediaInfo.fromTitle(row.title, row.forumName)
+        if (format != null && info.kind != format) return false
+        if (audio != null) {
+            if (info.kind != MediaKind.AUDIO) return false
+            val lossless = info.lossless ?: return true
+            return lossless == (audio == AudioQuality.LOSSLESS)
+        }
+        return true
     }
 }

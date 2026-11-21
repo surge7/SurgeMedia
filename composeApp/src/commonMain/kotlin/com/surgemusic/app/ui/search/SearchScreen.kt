@@ -65,7 +65,9 @@ fun SearchScreen(
     val query by viewModel.query.collectAsState()
     val results by viewModel.results.collectAsState()
     val sort by viewModel.sort.collectAsState()
-    val sorted by viewModel.sortedResults.collectAsState()
+    val filterFormat by viewModel.formatFilter.collectAsState()
+    val filterQuality by viewModel.audioQualityFilter.collectAsState()
+    val sorted by viewModel.visibleResults.collectAsState()
     val uiState by viewModel.uiState.collectAsState()
     val strings = LocalStrings.current
 
@@ -97,6 +99,13 @@ fun SearchScreen(
         }
 
         if (uiState is SearchUiState.Ready && results.isNotEmpty()) {
+            FilterBar(
+                currentFormat = filterFormat,
+                currentQuality = filterQuality,
+                onFormat = viewModel::setFilterFormat,
+                onQuality = viewModel::setFilterAudioQuality,
+                modifier = Modifier.padding(top = 8.dp),
+            )
             SortBar(
                 current = sort,
                 onSelect = viewModel::setSort,

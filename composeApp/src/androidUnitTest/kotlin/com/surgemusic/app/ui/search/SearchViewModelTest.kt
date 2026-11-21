@@ -1,5 +1,6 @@
 package com.surgemusic.app.ui.search
 
+import com.surgemusic.core.model.MediaKind
 import com.surgemusic.core.model.SearchResultPage
 import com.surgemusic.core.model.SearchResultRow
 import com.surgemusic.core.tracker.TrackerError
@@ -343,5 +344,82 @@ class SearchViewModelTest {
             vm.results.value.map { it.topicId },
             "the cancelled stale search must never overwrite the fresh one's results",
         )
+    }
+
+    // --- filter pipeline (format + audio quality) ---
+
+    /** Rows with distinct media: 1=video, 2=lossless audio (FLAC), 3=lossy audio (MP3). */
+    private fun mediaRow(topicId: Long) = when (topicId) {
+        1L -> row(topicId).copy(title = "Смешарики [2026, Фантастика], WEB-DL 1080p", forumName = "Наше кино")
+        2L -> row(topicId).copy(title = "Pink Floyd - WYWH, FLAC (tracks+.cue), lossless", forumName = "Rock (lossless)")
+        else -> row(topicId).copy(title = "Kino - Collection, MP3, 320 kbps", forumName = "Rock (lossy)")
+    }
+
+    private fun filterVm() = SearchViewModel(searchFn = { _, _ ->
+        Result.success(SearchResultPage(rows = listOf(mediaRow(1), mediaRow(2), mediaRow(3)), start = 0))
+    }).apply {
+        onQueryChange("floyd")
+        search()
+    }
+
+    @Test
+    fun noFilterShowsAllRows() {
+        val vm = filterVm()
+        assertEquals(listOf(1L, 2L, 3L), vm.visibleResults.value.map { it.topicId })
+    }
+
+    @Test
+    fun formatFilterKeepsOnlyMatchingKind() {
+        val vm = filterVm()
+        vm.setFilterFormat(MediaKind.AUDIO)
+        assertEquals(listOf(2L, 3L), vm.visibleResults.value.map { it.topicId }, "audio rows only")
+        vm.setFilterFormat(MediaKind.VIDEO)
+        assertEquals(listOf(1L), vm.visibleResults.value.map { it.topicId }, "video rows only")
+        vm.setFilterFormat(null)
+        assertEquals(listOf(1L, 2L, 3L), vm.visibleResults.value.map { it.topicId }, "null = all")
+    }
+
+    @Test
+    fun qualityFilterKeepsOnlyMatchingAudio() {
+        val vm = filterVm()
+        vm.setFilterAudioQuality(AudioQuality.LOSSLESS)
+        assertEquals(listOf(2L), vm.visibleResults.value.map { it.topicId }, "quality set without format still implies audio")
+        vm.setFilterAudioQuality(null)
+        vm.setFilterFormat(MediaKind.AUDIO)
+        vm.setFilterAudioQuality(AudioQuality.LOSSY)
+        assertEquals(listOf(3L), vm.visibleResults.value.map { it.topicId })
+    }
+
+    @Test
+    fun filterAndSortCompose() {
+        val vm = filterVm()
+        vm.setFilterFormat(MediaKind.AUDIO)
+        vm.setSort(SearchSort.SEEDS) // mediaRow seeds default to 5, tie → topicId ascending
+        assertEquals(listOf(2L, 3L), vm.visibleResults.value.map { it.topicId })
+    }
+
+    @Test
+    fun unclassifiableAudioStaysVisibleUnderQualityFilter() {
+        val vm = SearchViewModel(searchFn = { _, _ ->
+            Result.success(SearchResultPage(rows = listOf(row(9).copy(title = "Artist - Album (tracks)")), start = 0))
+        }).apply { onQueryChange("x"); search() }
+        vm.setFilterAudioQuality(AudioQuality.LOSSLESS)
+        assertEquals(
+            listOf(9L),
+            vm.visibleResults.value.map { it.topicId },
+            "audio rows whose losslessness can't be parsed must not vanish under a quality filter",
+        )
+    }
+
+    @Test
+    fun leavingAudioFormatResetsQuality() {
+        val vm = filterVm()
+        vm.setFilterFormat(MediaKind.AUDIO)
+        vm.setFilterAudioQuality(AudioQuality.LOSSLESS)
+        vm.setFilterFormat(MediaKind.VIDEO)
+        assertNull(vm.audioQualityFilter.value, "quality must reset when the format filter leaves AUDIO")
+        // Re-selecting audio starts fresh at Any (null), not the stale LOSSLESS.
+        vm.setFilterFormat(MediaKind.AUDIO)
+        assertEquals(listOf(2L, 3L), vm.visibleResults.value.map { it.topicId })
     }
 }

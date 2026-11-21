@@ -42,6 +42,16 @@ interface AppStrings {
     val sortByDate: String
     val sortByTitle: String
 
+    // Filter bar (search results)
+    val filterLabel: String
+    val filterAll: String
+    val filterAudio: String
+    val filterVideo: String
+    val filterBooks: String
+    val filterAny: String
+    val filterLossless: String
+    val filterLossy: String
+
     // Details
     val detailsTitle: String
     val detailForum: String
@@ -195,6 +205,15 @@ object EnStrings : AppStrings {
     override val sortBySize = "Size"
     override val sortByDate = "Date"
     override val sortByTitle = "Title"
+
+    override val filterLabel = "FILTER"
+    override val filterAll = "All"
+    override val filterAudio = "Audio"
+    override val filterVideo = "Video"
+    override val filterBooks = "Books"
+    override val filterAny = "Any"
+    override val filterLossless = "Lossless"
+    override val filterLossy = "Lossy"
 
     override val detailsTitle = "Details"
     override val detailForum = "Forum"
@@ -360,6 +379,15 @@ object RuStrings : AppStrings {
     override val sortBySize = "Размер"
     override val sortByDate = "Дата"
     override val sortByTitle = "Название"
+
+    override val filterLabel = "Фильтр"
+    override val filterAll = "Все"
+    override val filterAudio = "Аудио"
+    override val filterVideo = "Видео"
+    override val filterBooks = "Книги"
+    override val filterAny = "Любое"
+    override val filterLossless = "Lossless"
+    override val filterLossy = "Lossy"
 
     override val detailsTitle = "Подробнее"
     override val detailForum = "Раздел"
