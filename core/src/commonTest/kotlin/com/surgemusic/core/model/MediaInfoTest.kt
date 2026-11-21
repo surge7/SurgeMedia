@@ -195,4 +195,63 @@ class MediaInfoTest {
         assertEquals("lossless", info.quality)
         assertTrue(info.tags.contains("Hi-Res"), "tags=${info.tags}")
     }
+
+    // --- lossless classification (feeds the search filter bar) ---
+
+    @Test fun losslessIsNullForNonAudio() {
+        assertEquals(null, MediaInfo.fromTitle("Смешарики [2026, Фантастика], WEB-DL 1080p").lossless)
+        assertEquals(null, MediaInfo.fromTitle("Справочник [2023, PDF, RUS]").lossless)
+        assertEquals(null, MediaInfo.fromTitle("Никто ни о чём").lossless)
+    }
+
+    @Test fun losslessCodecsAreTrue() {
+        for (title in listOf(
+            "Pink Floyd - WYWH, FLAC (tracks+.cue), lossless",
+            "Beatles - Collection, ALAC (tracks)",
+            "Queen - Gems, APE (image+.cue)",
+            "Deep Purple - Anthology, WavPack (tracks)",
+            "Oldies - Tape, WAV",
+            "Floyd - Quad mix, PCM 5.1",
+            "Vangelis - DSD 256",
+        )) {
+            assertEquals(true, MediaInfo.fromTitle(title).lossless, "title=$title")
+        }
+    }
+
+    @Test fun lossyCodecsAreFalse() {
+        for (title in listOf(
+            "Kino - Collection, MP3, 320 kbps",
+            "Daft Punk - Discovery, AAC, 256 kbps",
+            "Nirvana - Live, OGG",
+            "Radiohead - Kid A, Ogg Vorbis",
+            "Burial - Untrue, Opus",
+            "Chernov - Смешарики, MP3 320 kbps",
+        )) {
+            assertEquals(false, MediaInfo.fromTitle(title).lossless, "title=$title")
+        }
+    }
+
+    @Test fun losslessByQualityOrTagsWhenCodecMissing() {
+        // codec=null, quality="lossless" — bare token
+        assertEquals(true, MediaInfo.fromTitle("Pink Floyd - Rare Cuts, lossless").lossless)
+        // TR24 24-bit transfer, no codec
+        assertEquals(true, MediaInfo.fromTitle("[TR24][OF] Pink Floyd - Delicate Sound of Thunder").lossless)
+        // SACD-R / DVD-A transfers
+        assertEquals(true, MediaInfo.fromTitle("[SACD-R][OF] Pink Floyd - The Dark Side of the Moon").lossless)
+        assertEquals(true, MediaInfo.fromTitle("[DVDA][OF] Queen - A Night at the Opera").lossless)
+        // 1bit/xMHz DSD family
+        assertEquals(true, MediaInfo.fromTitle("Pink Floyd - A Momentary Lapse [1bit/11.2MHz]").lossless)
+    }
+
+    @Test fun lossyByBitrateWhenCodecMissing() {
+        // "320 kbps" without an explicit codec token is still lossy
+        assertEquals(false, MediaInfo.fromTitle("Artist - Album, 320 kbps").lossless)
+        assertEquals(false, MediaInfo.fromTitle("Artist - Album, VBR 320 kbps").lossless)
+        assertEquals(false, MediaInfo.fromTitle("Artist - Album (V2)").lossless)
+    }
+
+    @Test fun unclassifiableAudioIsNull() {
+        // audio marker (cue) but neither codec nor bitrate hints
+        assertEquals(null, MediaInfo.fromTitle("Artist - Album (tracks)").lossless)
+    }
 }

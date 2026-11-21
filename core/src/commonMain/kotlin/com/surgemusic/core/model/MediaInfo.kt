@@ -34,6 +34,30 @@ data class MediaInfo(
     val quality: String?,
     val tags: List<String>,
 ) {
+    /**
+     * Audio-only classification: `true` = lossless, `false` = lossy, `null` = not audio or
+     * audio whose losslessness can't be determined from the title. Derived from the parsed
+     * codec/quality/tags (no extra state): known lossless containers (FLAC, ALAC, APE,
+     * WavPack, WAV, PCM, DSD…) and 24-bit/SACD/DVD-A/Hi-Res transfer markers are lossless;
+     * bitrate-based codecs (MP3, AAC, OGG, Opus, WMA) and `…kbps`/`V\d` qualities are lossy.
+     * Unclassifiable audio stays `null` so a quality filter keeps those rows visible.
+     */
+    val lossless: Boolean?
+        get() = when (kind) {
+            MediaKind.AUDIO -> when {
+                codec != null && codec in LOSSLESS_CODECS -> true
+                codec != null && codec in LOSSY_CODECS -> false
+                quality == "lossless" || quality == "24-bit" -> true
+                quality != null && quality.startsWith("DSD") -> true
+                quality != null && quality.endsWith("MHz") -> true // 1bit/xMHz DSD family
+                quality != null && quality.endsWith("kbps") -> false
+                quality != null && Regex("V\\d").matches(quality) -> false // V0/V2 lame presets
+                tags.any { it == "SACD-R" || it == "DVD-A" || it == "Hi-Res" } -> true
+                else -> null
+            }
+            else -> null
+        }
+
     /** 1–3 short chips for list rows, e.g. ["FLAC", "24-bit/96 kHz"] or ["BDRip 1080p"]; empty for UNKNOWN. */
     fun chips(): List<String> {
         if (kind == MediaKind.UNKNOWN) return emptyList()
@@ -68,6 +92,12 @@ data class MediaInfo(
         }
 
     companion object {
+        /** Audio containers that preserve the source bitstream — lossless by definition. */
+        private val LOSSLESS_CODECS = setOf("FLAC", "ALAC", "APE", "WavPack", "WAV", "PCM", "DSD")
+
+        /** Bitrate-based audio codecs — lossy by definition. */
+        private val LOSSY_CODECS = setOf("MP3", "AAC", "OGG", "Ogg Vorbis", "Opus", "WMA")
+
         /** Token guard: ASCII alnum boundaries, so Cyrillic text behaves as a delimiter. */
         private fun tok(word: String) = "(?<![a-z0-9])$word(?![a-z0-9])"
 
