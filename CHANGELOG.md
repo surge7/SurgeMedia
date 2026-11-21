@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Desktop rail gets a brand mark**: the floating accent bar above the navigation rail (an
+  anchor-less stray line) is replaced with the waveform glyph from the launcher icon, drawn
+  in the theme's primary color with a soft glow — the rail now opens with the brand instead
+  of a bare accent.
 - **Windows: album names Windows cannot store**: a release titled exactly a reserved device
   name (CON, AUX, NUL, COM1…) could never be moved into the library on Windows — the finalize
   failed permanently for the whole batch. Reserved names now get a trailing underscore; on
