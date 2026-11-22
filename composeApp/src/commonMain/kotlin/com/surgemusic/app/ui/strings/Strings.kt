@@ -118,6 +118,41 @@ interface AppStrings {
     fun deletedFiles(n: Int): String
     fun deleteFailed(detail: String?): String
 
+    // Downloads ▸ structured finalize outcome (audit C8): the [FinalizeOutcome] wire data
+    // is decoded by the screen and rendered through these; destination labels and per-file
+    // causes stay raw (paths and platform messages are locale-neutral data).
+    fun finalizedFiles(count: Int, destinations: String): String
+
+    /** Parenthesized rename detail of a finalize note, e.g. "(renamed: 2)". */
+    fun finalizeRenamed(count: Int): String
+
+    /** Parenthesized skip detail of a finalize note; [details] are the raw per-file causes. */
+    fun finalizeSkipped(details: String): String
+
+    /** Finalize failure: no media file could be moved into the library. */
+    fun finalizeNoFilesFailed(details: String?): String
+
+    /** Finalize failure: an unexpected platform error aborted the round. */
+    fun finalizeFailed(details: String?): String
+
+    /** Engine failure line carrying a torrent error code; [message] stays the raw libtorrent text. */
+    fun torrentErrorCode(code: Int, message: String): String
+
+    // Downloads ▸ header actions and active/history sections (audit C8)
+    val pauseAll: String
+    val downloadsActiveHeader: String
+    val downloadsHistoryHeader: String
+    val confirmClearHistory: String
+
+    /** Confirm button of the Clear-history dialog (not a file delete). */
+    val clear: String
+
+    // Downloads ▸ progress details (audit C8)
+    fun downloadProgress(percent: Int): String
+    val etaUnderMinute: String
+    fun etaMinutes(minutes: Int): String
+    fun etaHours(hours: Int): String
+
     // Downloaded library
     val libraryHeader: String
     val refresh: String
@@ -309,6 +344,24 @@ object EnStrings : AppStrings {
     override fun peersCount(n: Int) = "$n peers"
     override fun deletedFiles(n: Int) = "Deleted $n file(s)"
     override fun deleteFailed(detail: String?) = "Delete failed: ${detail ?: unknownError}"
+    override fun finalizedFiles(count: Int, destinations: String) = "$count file(s) → $destinations"
+    override fun finalizeRenamed(count: Int) = "(renamed: $count)"
+    override fun finalizeSkipped(details: String) = "(skipped: $details)"
+    override fun finalizeNoFilesFailed(details: String?) =
+        "Could not move the files into the library" + (details?.let { ": $it" } ?: "")
+    override fun finalizeFailed(details: String?) =
+        "Could not finalize the download" + (details?.let { ": $it" } ?: "")
+    override fun torrentErrorCode(code: Int, message: String) = "Torrent error $code: $message"
+    override val pauseAll = "Pause all"
+    override val downloadsActiveHeader = "Active"
+    override val downloadsHistoryHeader = "History"
+    override val confirmClearHistory =
+        "Remove finished downloads from the history? Downloaded files stay in your library."
+    override val clear = "Clear"
+    override fun downloadProgress(percent: Int) = "$percent%"
+    override val etaUnderMinute = "less than a minute left"
+    override fun etaMinutes(minutes: Int) = "≈ $minutes min left"
+    override fun etaHours(hours: Int) = "≈ $hours h left"
 
     override val libraryHeader = "Downloaded"
     override val refresh = "Refresh"
@@ -508,6 +561,25 @@ object RuStrings : AppStrings {
     override fun deletedFiles(n: Int) =
         if (n % 10 == 1 && n % 100 != 11) "Удалён $n файл" else "Удалено $n " + ruPlural(n, "файл", "файла", "файлов")
     override fun deleteFailed(detail: String?) = "Не удалось удалить: ${detail ?: unknownError}"
+    override fun finalizedFiles(count: Int, destinations: String) =
+        "$count " + ruPlural(count, "файл", "файла", "файлов") + " → $destinations"
+    override fun finalizeRenamed(count: Int) = "(переименовано: $count)"
+    override fun finalizeSkipped(details: String) = "(пропущено: $details)"
+    override fun finalizeNoFilesFailed(details: String?) =
+        "Не удалось переместить файлы в библиотеку" + (details?.let { ": $it" } ?: "")
+    override fun finalizeFailed(details: String?) =
+        "Не удалось завершить загрузку" + (details?.let { ": $it" } ?: "")
+    override fun torrentErrorCode(code: Int, message: String) = "Ошибка торрента $code: $message"
+    override val pauseAll = "Приостановить все"
+    override val downloadsActiveHeader = "Активные"
+    override val downloadsHistoryHeader = "История"
+    override val confirmClearHistory =
+        "Убрать завершённые загрузки из истории? Скачанные файлы останутся в библиотеке."
+    override val clear = "Очистить"
+    override fun downloadProgress(percent: Int) = "$percent%"
+    override val etaUnderMinute = "осталось меньше минуты"
+    override fun etaMinutes(minutes: Int) = "осталось ≈ $minutes мин"
+    override fun etaHours(hours: Int) = "осталось ≈ $hours ч"
 
     override val libraryHeader = "Скачанное"
     override val refresh = "Обновить"

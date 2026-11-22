@@ -4,6 +4,7 @@ import com.surgemusic.app.VideoLibraryParent
 import com.surgemusic.app.settings.DesktopSettingsStore
 import com.surgemusic.app.settings.SettingKeys
 import com.surgemusic.core.downloads.DownloadItem
+import com.surgemusic.core.downloads.FinalizeOutcome
 import com.surgemusic.core.downloads.MediaExtensions
 import java.io.File
 import java.nio.file.AtomicMoveNotSupportedException
@@ -52,9 +53,9 @@ class DesktopFinalizer(private val settings: DesktopSettingsStore) {
             Path.of(custom)
         }
 
-    suspend fun finalize(item: DownloadItem, staging: String): Result<String> =
+    suspend fun finalize(item: DownloadItem, staging: String): Result<FinalizeOutcome> =
         withContext(Dispatchers.IO) {
-            runCatching {
+            val outcome = runCatching {
                 val stagingRoot = File(staging) // …/staging/<topicId>/<torrentName>/files…
                 val torrentDir = stagingRoot.listFiles()?.firstOrNull { it.isDirectory } ?: stagingRoot
                 val albumDir = sanitizeAlbumName(item.request.title)
@@ -86,20 +87,50 @@ class DesktopFinalizer(private val settings: DesktopSettingsStore) {
                 // Establish success BEFORE touching staging: deleting first would destroy
                 // fully-downloaded data on a volume-full / permission failure. Files that
                 // failed environmentally stay in staging for a retry to salvage.
-                require(moved > 0) {
-                    "no files finalized${if (failedFiles.isNotEmpty()) "; failed: $failedFiles" else ""}"
+                check(moved > 0) {
+                    // The manager copies `exception.message` onto the item verbatim, so the
+                    // structured failure travels as its wire string (audit C8) — decoded and
+                    // localized by the Downloads screen instead of being shown as-is.
+                    FinalizeOutcome.Failed(
+                        cause = FinalizeOutcome.FailureCause.NO_FILES,
+                        detail = failedFiles.toList(),
+                    ).encode()
                 }
                 if (failedFiles.isEmpty()) stagingRoot.deleteRecursively()
-                buildString {
-                    append(
-                        "$moved files → " +
-                            if (rootsWritten.size == 1) "${rootsWritten.first()}/$albumDir" else rootsWritten.joinToString(),
-                    )
-                    if (renamed > 0) append(" (renamed: $renamed)")
-                    if (failedFiles.isNotEmpty()) append(" (skipped: ${failedFiles.joinToString()})")
-                }
+                FinalizeOutcome.Done(
+                    fileCount = moved,
+                    destinations =
+                        if (rootsWritten.size == 1) {
+                            listOf("${rootsWritten.first()}/$albumDir")
+                        } else {
+                            rootsWritten.toList()
+                        },
+                    renamed = renamed,
+                    skipped = failedFiles.toList(),
+                )
+            }
+            // Keep only our own structured failure as-is; any other platform failure
+            // (storage IO, security, …) is wrapped into a PLATFORM outcome so every
+            // finalize failure decodes to a localized headline (its detail stays raw).
+            when {
+                outcome.isSuccess -> outcome
+                FinalizeOutcome.decode(outcome.exceptionOrNull()?.message) != null -> outcome
+                else -> failure(
+                    FinalizeOutcome.Failed(
+                        cause = FinalizeOutcome.FailureCause.PLATFORM,
+                        detail = listOf(describe(outcome.exceptionOrNull())),
+                    ),
+                )
             }
         }
+
+    /** A finalize failure as `Result.failure` — the outcome rides `exception.message`. */
+    private fun failure(outcome: FinalizeOutcome.Failed): Result<FinalizeOutcome> =
+        Result.failure(IllegalStateException(outcome.encode()))
+
+    /** Raw detail for a wrapped platform failure: the cause message, or the class name. */
+    private fun describe(t: Throwable?): String =
+        t?.message ?: t?.javaClass?.simpleName ?: "unknown error"
 
     /** Shortens the home prefix to `~` so output notes stay readable. */
     private fun display(path: Path): String =

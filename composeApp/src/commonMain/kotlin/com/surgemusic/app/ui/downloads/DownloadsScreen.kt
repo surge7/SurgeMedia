@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridItemScope
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.material.icons.Icons
@@ -41,6 +43,7 @@ import com.surgemusic.app.downloads.NoopDownloadFilesCleaner
 import com.surgemusic.app.ui.components.SurgeChip
 import com.surgemusic.app.ui.components.SurgeConfirmDialog
 import com.surgemusic.app.ui.components.SurgePanel
+import com.surgemusic.app.ui.components.SurgeSectionHeader
 import com.surgemusic.app.ui.components.SurgeTextButton
 import com.surgemusic.app.ui.components.MediaFormatChips
 import com.surgemusic.app.ui.components.SurgeResultBanner
@@ -50,6 +53,8 @@ import com.surgemusic.app.ui.theme.surgeControlBorder
 import com.surgemusic.core.downloads.DownloadItem
 import com.surgemusic.core.downloads.DownloadManager
 import com.surgemusic.core.downloads.DownloadState
+import com.surgemusic.core.downloads.DownloadStates
+import com.surgemusic.core.downloads.FinalizeOutcome
 import com.surgemusic.core.engine.TorrentFileInfo
 import com.surgemusic.core.model.MediaInfo
 import com.surgemusic.core.model.SizeParser
@@ -96,6 +101,9 @@ class DownloadsViewModel(
     }
 
     fun pause(id: String) = manager.pause(id)
+
+    /** Pauses every DOWNLOADING item (audit C8 — the action used to live only in the Android notification). */
+    fun pauseAll() = manager.pauseAll()
 
     fun resume(id: String) = manager.resume(id)
 
@@ -154,11 +162,20 @@ private fun bannerText(msg: DownloadsMessage, strings: AppStrings): String = whe
 }
 
 /**
- * Downloads tab (plan Task 8): one card per queue item — title, forum, progress bar,
- * status chip, speed + peers while downloading, Pause/Resume toggle and Cancel;
- * terminal cards add Remove (and Delete files when DONE). The header offers
- * Clear history and Delete all files (the latter behind a confirmation). Empty state:
+ * Downloads tab (plan Task 8): one card per queue item — title, forum, progress bar
+ * (only where progress means something — no bar for queued/failed/cancelled, audit C8),
+ * status chip, counters + percentage (and a time-remaining estimate while a real transfer
+ * rate exists), Pause/Resume toggle and Cancel; terminal cards add Remove (and Delete
+ * files when DONE). The header offers Pause all, Clear history (behind a confirmation,
+ * audit C8) and Delete all files (the latter behind a confirmation). Empty state:
  * "No downloads yet — find a movie, album or show".
+ *
+ * Active and history items are split into two sections (audit C8) instead of interleaved:
+ * headers render only when both exist, so a screen full of one kind keeps today's look.
+ *
+ * A card's finalize note/error is [FinalizeOutcome] wire data (audit C8): the screen
+ * decodes and renders it through the active language; strings that don't decode (legacy
+ * history, deep-plumbing engine/tracker failures) render raw behind a localized prefix.
  *
  * Tablet/desktop: the cards flow into an adaptive grid (one ~340dp+ card per column, so
  * phones stay single-column while tablets get two or three), and the whole column is
@@ -211,7 +228,14 @@ fun DownloadsScreen(
 
     var pendingDeleteItem by remember { mutableStateOf<DownloadItem?>(null) }
     var pendingAddItem by remember { mutableStateOf<DownloadItem?>(null) }
+    var showClearHistory by remember { mutableStateOf(false) }
     var showDeleteAll by remember { mutableStateOf(false) }
+
+    // Active items first, settled history after (audit C8): the terminal entries no longer
+    // interleave with in-flight ones. Headers only when both sections exist — a screen of
+    // one kind alone keeps the old unheadered look.
+    val active = items.filterNot { it.state in DownloadStates.TERMINAL }
+    val history = items.filter { it.state in DownloadStates.TERMINAL }
 
     Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Column(modifier = Modifier.fillMaxSize().widthIn(max = MaxContentWidth)) {
@@ -227,7 +251,13 @@ fun DownloadsScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Spacer(Modifier.weight(1f))
-                SurgeTextButton(text = strings.clearHistory, onClick = viewModel::clearCompleted)
+                // Pause all (audit C8) — offered while something is actually downloading;
+                // only the Android notification had it before.
+                if (items.any { it.state == DownloadState.DOWNLOADING }) {
+                    SurgeTextButton(text = strings.pauseAll, onClick = viewModel::pauseAll)
+                    Spacer(Modifier.width(16.dp))
+                }
+                SurgeTextButton(text = strings.clearHistory, onClick = { showClearHistory = true })
                 DestructiveActionGap()
                 SurgeTextButton(
                     text = strings.deleteAllFiles,
@@ -242,20 +272,35 @@ fun DownloadsScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                items(items, key = { it.request.id }) { item ->
-                    val files = viewModel.torrentFiles(item.request.id)
-                    val wanted = viewModel.wantedFiles(item.request.id)
-                    DownloadCard(
+                if (history.isNotEmpty() && active.isNotEmpty()) {
+                    item(key = "active-header", span = { GridItemSpan(maxLineSpan) }) {
+                        SurgeSectionHeader(
+                            title = strings.downloadsActiveHeader,
+                            modifier = Modifier.padding(top = 4.dp, start = 4.dp),
+                        )
+                    }
+                }
+                items(active, key = { it.request.id }) { item ->
+                    GridCard(
                         item = item,
-                        onAddFiles = if (canAddFiles(item, files, wanted)) {
-                            { pendingAddItem = item }
-                        } else {
-                            null
-                        },
-                        onPause = { viewModel.pause(item.request.id) },
-                        onResume = { viewModel.resume(item.request.id) },
-                        onCancel = { viewModel.cancel(item.request.id) },
-                        onRemove = { viewModel.remove(item.request.id) },
+                        viewModel = viewModel,
+                        onAddFiles = { pendingAddItem = item },
+                        onDeleteFiles = { pendingDeleteItem = item },
+                    )
+                }
+                if (history.isNotEmpty() && active.isNotEmpty()) {
+                    item(key = "history-header", span = { GridItemSpan(maxLineSpan) }) {
+                        SurgeSectionHeader(
+                            title = strings.downloadsHistoryHeader,
+                            modifier = Modifier.padding(top = 8.dp, start = 4.dp),
+                        )
+                    }
+                }
+                items(history, key = { it.request.id }) { item ->
+                    GridCard(
+                        item = item,
+                        viewModel = viewModel,
+                        onAddFiles = { pendingAddItem = item },
                         onDeleteFiles = { pendingDeleteItem = item },
                     )
                 }
@@ -289,6 +334,21 @@ fun DownloadsScreen(
         )
     }
 
+    // Clear history now confirms like the single-item deletes do (audit C8) — it drops
+    // every settled entry at once. Downloaded files stay in the library either way.
+    if (showClearHistory) {
+        SurgeConfirmDialog(
+            text = strings.confirmClearHistory,
+            onConfirm = {
+                showClearHistory = false
+                viewModel.clearCompleted()
+            },
+            onDismiss = { showClearHistory = false },
+            title = strings.clearHistory,
+            confirmLabel = strings.clear,
+        )
+    }
+
     if (showDeleteAll) {
         SurgeConfirmDialog(
             text = strings.confirmDeleteAllFiles,
@@ -299,6 +359,30 @@ fun DownloadsScreen(
             onDismiss = { showDeleteAll = false },
         )
     }
+}
+
+/**
+ * One grid cell in either section: resolves the chooser gates for [item] and forwards the
+ * pending-dialog requests ([onAddFiles] fires only when [canAddFiles] allows it).
+ */
+@Composable
+private fun LazyGridItemScope.GridCard(
+    item: DownloadItem,
+    viewModel: DownloadsViewModel,
+    onAddFiles: () -> Unit,
+    onDeleteFiles: () -> Unit,
+) {
+    val files = viewModel.torrentFiles(item.request.id)
+    val wanted = viewModel.wantedFiles(item.request.id)
+    DownloadCard(
+        item = item,
+        onAddFiles = if (canAddFiles(item, files, wanted)) onAddFiles else null,
+        onPause = { viewModel.pause(item.request.id) },
+        onResume = { viewModel.resume(item.request.id) },
+        onCancel = { viewModel.cancel(item.request.id) },
+        onRemove = { viewModel.remove(item.request.id) },
+        onDeleteFiles = onDeleteFiles,
+    )
 }
 
 @Composable
@@ -335,13 +419,17 @@ private fun DownloadCard(
         val mediaInfo = remember(item.request.id) { MediaInfo.fromTitle(item.request.title, item.request.forumName) }
         MediaFormatChips(mediaInfo, Modifier.padding(top = 4.dp))
 
-        LinearProgressIndicator(
-            progress = { progressFraction(item) },
-            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-            color = MaterialTheme.colorScheme.primary,
-            // The track is the control's boundary — strong control token, not the faint outline.
-            trackColor = MaterialTheme.colorScheme.surgeControlBorder,
-        )
+        // The bar only renders where progress means something (audit C8): a queued item
+        // has transferred nothing yet, and failed/cancelled rounds have no progress at all.
+        if (item.state in PROGRESS_STATES) {
+            LinearProgressIndicator(
+                progress = { progressFraction(item) },
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                color = MaterialTheme.colorScheme.primary,
+                // The track is the control's boundary — strong control token, not the faint outline.
+                trackColor = MaterialTheme.colorScheme.surgeControlBorder,
+            )
+        }
 
         Row(
             modifier = Modifier.padding(top = 8.dp),
@@ -399,14 +487,14 @@ private fun DownloadCard(
             )
         }
 
-        item.error?.let { error ->
+        errorText(item, strings)?.let { error ->
             Text(
                 text = error,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.error,
             )
         }
-        item.outputNote?.let { note ->
+        noteText(item, strings)?.let { note ->
             Text(
                 text = note,
                 style = MaterialTheme.typography.bodySmall,
@@ -432,17 +520,91 @@ private fun DestructiveActionGap() {
     )
 }
 
-/** Speed + peers are shown while downloading; else just the byte counters. */
+/**
+ * Speed + peers are shown while downloading — with a percentage once the total is known
+ * and a time-remaining estimate when a real transfer rate exists (audit C8: never invent
+ * an estimate, so a stalled 0 B/s download shows no ETA); else just the byte counters.
+ */
 private fun statusLine(item: DownloadItem, strings: AppStrings): String {
     val parts = mutableListOf<String>()
     if (item.bytesDone > 0 && item.state != DownloadState.DONE) {
         parts += "${SizeParser.formatBytes(item.bytesDone)} / ${SizeParser.formatBytes(item.bytesTotal)}"
+        progressPercent(item)?.let { parts += strings.downloadProgress(it) }
     }
     if (item.state == DownloadState.DOWNLOADING) {
         parts += strings.speedPerSecond(SizeParser.formatBytes(item.downloadSpeed)) + " · " +
             strings.peersCount(item.peers)
+        etaText(item, strings)?.let { parts += it }
     }
     return parts.joinToString(" · ")
+}
+
+/** Percent done when the total is known; null when it is not (no invented numbers). */
+private fun progressPercent(item: DownloadItem): Int? =
+    if (item.bytesTotal > 0) {
+        ((item.bytesDone * 100) / item.bytesTotal).toInt().coerceIn(0, 100)
+    } else {
+        null
+    }
+
+/** Remaining bytes at the current speed, rounded to minutes/hours; null without a rate. */
+private fun etaText(item: DownloadItem, strings: AppStrings): String? {
+    if (item.downloadSpeed <= 0 || item.bytesTotal <= 0) return null
+    val seconds = (item.bytesTotal - item.bytesDone) / item.downloadSpeed
+    return when {
+        seconds <= 0 -> null
+        seconds < 60 -> strings.etaUnderMinute
+        seconds < 3600 -> strings.etaMinutes(((seconds + 30) / 60).toInt())
+        else -> strings.etaHours(((seconds + 1800) / 3600).toInt())
+    }
+}
+
+/**
+ * Localized finalize note (audit C8): a decoded [FinalizeOutcome.Done] renders through the
+ * active language (count pluralized in Russian); destination labels stay verbatim (paths
+ * are locale-neutral data). Anything that doesn't decode — legacy persisted history —
+ * renders raw, exactly as before.
+ */
+private fun noteText(item: DownloadItem, strings: AppStrings): String? =
+    when (val outcome = FinalizeOutcome.decode(item.outputNote)) {
+        is FinalizeOutcome.Done -> buildString {
+            append(strings.finalizedFiles(outcome.fileCount, outcome.destinations.joinToString(", ")))
+            if (outcome.renamed > 0) append(" " + strings.finalizeRenamed(outcome.renamed))
+            if (outcome.skipped.isNotEmpty()) {
+                append(" " + strings.finalizeSkipped(outcome.skipped.joinToString()))
+            }
+        }
+        else -> item.outputNote
+    }
+
+/**
+ * libtorrent torrent errors surface as `"torrent error <code>: <libtorrent message>"` —
+ * the one engine failure family with a stable shape, so it renders through a localized
+ * prefix (audit C8); the libtorrent text after the code stays raw.
+ */
+private val TorrentErrorPattern = Regex("^torrent error (\\d+): (.*)$", RegexOption.DOT_MATCHES_ALL)
+
+/**
+ * Localized failure line (audit C8): a decoded [FinalizeOutcome.Failed] renders its
+ * localized headline with the raw per-file/platform detail; a torrent error renders
+ * through the localized code prefix; anything else — deep-plumbing engine/tracker
+ * messages, legacy persisted history — keeps the raw message behind the existing
+ * localized failure prefix.
+ */
+private fun errorText(item: DownloadItem, strings: AppStrings): String? {
+    val raw = item.error ?: return null
+    return when (val outcome = FinalizeOutcome.decode(raw)) {
+        is FinalizeOutcome.Failed -> {
+            val detail = outcome.detail.takeIf { it.isNotEmpty() }?.joinToString()
+            when (outcome.cause) {
+                FinalizeOutcome.FailureCause.NO_FILES -> strings.finalizeNoFilesFailed(detail)
+                FinalizeOutcome.FailureCause.PLATFORM -> strings.finalizeFailed(detail)
+            }
+        }
+        else -> TorrentErrorPattern.find(raw)?.let { match ->
+            strings.torrentErrorCode(match.groupValues[1].toInt(), match.groupValues[2])
+        } ?: strings.downloadFailed(raw)
+    }
 }
 
 private fun progressFraction(item: DownloadItem): Float = when {
@@ -475,6 +637,10 @@ private val ACTIVE_STATES =
 
 private val TERMINAL_STATES =
     setOf(DownloadState.DONE, DownloadState.FAILED, DownloadState.CANCELLED)
+
+/** States where drawing the progress bar means something — not queued/failed/cancelled (audit C8). */
+private val PROGRESS_STATES =
+    setOf(DownloadState.DOWNLOADING, DownloadState.PAUSED, DownloadState.FINALIZING, DownloadState.DONE)
 
 /** States the "Add files" flow can extend (QUEUED starts fresh; FINALIZING is in flight). */
 private val ADDABLE_STATES =

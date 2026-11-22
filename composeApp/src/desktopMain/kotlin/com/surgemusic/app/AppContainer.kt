@@ -182,7 +182,10 @@ actual object AppContainer {
             maxConcurrent = settings.concurrentDownloads,
             persistence = DesktopQueuePersistence(),
             logError = { msg, t -> SurgeLog.error("downloads", "$msg: ${t.message ?: t::class.simpleName}") },
-            finalize = { item, staging -> DesktopFinalizer(settings).finalize(item, staging) },
+            // The finalizer returns a structured outcome (audit C8); the manager's seam
+            // still speaks Result<String>, so the outcome rides as its wire string and the
+            // Downloads screen decodes + localizes it.
+            finalize = { item, staging -> DesktopFinalizer(settings).finalize(item, staging).map { it.encode() } },
         )
     }
 

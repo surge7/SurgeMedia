@@ -4,6 +4,7 @@ import com.surgemusic.app.VideoLibraryParent
 import com.surgemusic.app.settings.DesktopSettingsStore
 import com.surgemusic.core.downloads.DownloadItem
 import com.surgemusic.core.downloads.DownloadRequest
+import com.surgemusic.core.downloads.FinalizeOutcome
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.test.AfterTest
@@ -11,6 +12,7 @@ import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
 /**
@@ -70,14 +72,16 @@ class DesktopFinalizerTest {
     fun successMovesMediaIntoTheLibraryAndDeletesStaging() = runTest {
         val staging = stage("01.flac", "cover.jpg", "film.mkv", "notes.nfo") // nfo skipped
 
-        val note = finalizer.finalize(item("My Album"), staging.toString()).getOrThrow()
+        val outcome =
+            assertIs<FinalizeOutcome.Done>(finalizer.finalize(item("My Album"), staging.toString()).getOrThrow())
 
         assertTrue(home.resolve("Music/SurgeMedia/My Album/Torrent/01.flac").toFile().exists())
         assertTrue(home.resolve("Music/SurgeMedia/My Album/Torrent/cover.jpg").toFile().exists())
         assertTrue(home.resolve("$VideoLibraryParent/SurgeMedia/My Album/Torrent/film.mkv").toFile().exists())
         assertFalse(staging.toFile().exists()) // fully successful batch → staging tree gone
-        assertTrue(note.startsWith("3 files →"))
-        assertFalse(note.contains("skipped") || note.contains("renamed"))
+        assertEquals(3, outcome.fileCount) // audio + cover + video; the nfo is skipped by design
+        assertEquals(0, outcome.renamed)
+        assertTrue(outcome.skipped.isEmpty())
     }
 
     @Test
@@ -89,14 +93,15 @@ class DesktopFinalizerTest {
         val second = stage("01.flac", "cover.jpg")
         second.resolve("1").resolve("Torrent").resolve("01.flac").toFile().writeBytes(ByteArray(32))
 
-        val note = finalizer.finalize(item("My Album"), second.toString()).getOrThrow()
+        val outcome =
+            assertIs<FinalizeOutcome.Done>(finalizer.finalize(item("My Album"), second.toString()).getOrThrow())
 
         val album = home.resolve("Music/SurgeMedia/My Album/Torrent")
         assertEquals(16, album.resolve("01.flac").toFile().length()) // first run untouched
         assertEquals(32, album.resolve("01 (1).flac").toFile().length()) // second run aside
         assertTrue(album.resolve("cover.jpg").toFile().exists())
         assertTrue(album.resolve("cover (1).jpg").toFile().exists())
-        assertTrue(note.contains("renamed: 2"))
+        assertEquals(2, outcome.renamed) // both files of the second run auto-renamed
         assertFalse(second.toFile().exists()) // success → staging deleted
     }
 
@@ -124,12 +129,14 @@ class DesktopFinalizerTest {
         val staging = stage("01.flac", "film.mkv")
         breakRoot(VideoLibraryParent) // only the video destination — music still finalizes
 
-        val note = finalizer.finalize(item("My Album"), staging.toString()).getOrThrow()
+        val outcome =
+            assertIs<FinalizeOutcome.Done>(finalizer.finalize(item("My Album"), staging.toString()).getOrThrow())
 
         assertTrue(home.resolve("Music/SurgeMedia/My Album/Torrent/01.flac").toFile().exists())
         assertTrue(staging.resolve("1").resolve("Torrent").resolve("film.mkv").toFile().exists())
         assertTrue(staging.toFile().exists()) // failed batch keeps staging for retry salvage
-        assertTrue(note.contains("skipped: film.mkv"))
+        assertEquals(1, outcome.fileCount)
+        assertEquals(listOf("film.mkv"), outcome.skipped.map { it.substringBefore(':') })
     }
 
     @Test
@@ -140,9 +147,13 @@ class DesktopFinalizerTest {
         val result = finalizer.finalize(item("My Album"), staging.toString())
 
         assertTrue(result.isFailure)
-        val message = result.exceptionOrNull()?.message.orEmpty()
-        assertTrue(message.contains("no files finalized"))
-        assertTrue(message.contains("01.flac:") && message.contains("02.flac:")) // per-file causes
+        // The failure message is the structured outcome's wire string (audit C8) —
+        // the screen decodes it to render the localized headline + per-file causes.
+        val failed =
+            assertIs<FinalizeOutcome.Failed>(FinalizeOutcome.decode(result.exceptionOrNull()?.message))
+        assertEquals(FinalizeOutcome.FailureCause.NO_FILES, failed.cause)
+        assertTrue(failed.detail.any { it.startsWith("01.flac:") })
+        assertTrue(failed.detail.any { it.startsWith("02.flac:") }) // per-file causes
         assertTrue(staging.toFile().exists())
     }
 
@@ -153,7 +164,10 @@ class DesktopFinalizerTest {
         val result = finalizer.finalize(item("My Album"), staging.toString())
 
         assertTrue(result.isFailure)
-        assertTrue(result.exceptionOrNull()?.message.orEmpty().contains("no files finalized"))
+        val failed =
+            assertIs<FinalizeOutcome.Failed>(FinalizeOutcome.decode(result.exceptionOrNull()?.message))
+        assertEquals(FinalizeOutcome.FailureCause.NO_FILES, failed.cause)
+        assertTrue(failed.detail.isEmpty()) // nothing media-classified — no per-file causes
         assertTrue(staging.toFile().exists())
     }
 

@@ -626,19 +626,26 @@ fun SurgeResultBanner(text: String, onDismiss: () -> Unit) {
     }
 }
 
-/** Material3 confirmation for destructive file deletes; surge-styled buttons. */
+/**
+ * Material3 confirmation for destructive file deletes; surge-styled buttons. [title] and
+ * [confirmLabel] override the default "Delete files"/"Delete" wording for dialogs that
+ * confirm a different kind of action (e.g. Clear history, audit C8) — the confirm button
+ * stays error-tinted.
+ */
 @Composable
 fun SurgeConfirmDialog(
     text: String,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
+    title: String? = null,
+    confirmLabel: String? = null,
 ) {
     val strings = LocalStrings.current
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
             Text(
-                text = strings.deleteFiles,
+                text = title ?: strings.deleteFiles,
                 style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.onSurface,
             )
@@ -651,7 +658,11 @@ fun SurgeConfirmDialog(
             )
         },
         confirmButton = {
-            SurgeTextButton(text = strings.delete, onClick = onConfirm, tint = MaterialTheme.colorScheme.error)
+            SurgeTextButton(
+                text = confirmLabel ?: strings.delete,
+                onClick = onConfirm,
+                tint = MaterialTheme.colorScheme.error,
+            )
         },
         dismissButton = {
             SurgeTextButton(text = strings.cancel, onClick = onDismiss)

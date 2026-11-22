@@ -8,6 +8,7 @@ import androidx.documentfile.provider.DocumentFile
 import com.surgemusic.app.settings.SettingKeys
 import com.surgemusic.app.settings.SettingsStore
 import com.surgemusic.core.downloads.DownloadItem
+import com.surgemusic.core.downloads.FinalizeOutcome
 import com.surgemusic.core.downloads.MediaExtensions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -180,9 +181,9 @@ class MediaStoreFinalizer(
         else -> "Pictures/${SettingKeys.BRAND_DIR}/"
     }
 
-    suspend fun finalize(item: DownloadItem, stagingDir: String): Result<String> =
+    suspend fun finalize(item: DownloadItem, stagingDir: String): Result<FinalizeOutcome> =
         withContext(Dispatchers.IO) {
-            runCatching {
+            val outcome = runCatching {
                 val root = File(stagingDir) // …/staging/<topicId>/<torrentName>/files…
                 val torrentDir = root.listFiles()?.firstOrNull { it.isDirectory } ?: root
                 val albumDir = sanitizeAlbumName(item.request.title)
@@ -214,19 +215,44 @@ class MediaStoreFinalizer(
                 // Establish success BEFORE touching staging: deleting first would destroy
                 // fully-downloaded data on a volume-full / permission failure. Files that
                 // failed environmentally stay in staging for a retry to salvage.
-                require(copied > 0) {
-                    "no files finalized${if (failedFiles.isNotEmpty()) "; failed: $failedFiles" else ""}"
+                check(copied > 0) {
+                    // The manager copies `exception.message` onto the item verbatim, so the
+                    // structured failure travels as its wire string (audit C8) — decoded and
+                    // localized by the Downloads screen instead of being shown as-is.
+                    FinalizeOutcome.Failed(
+                        cause = FinalizeOutcome.FailureCause.NO_FILES,
+                        detail = failedFiles.toList(),
+                    ).encode()
                 }
                 if (failedFiles.isEmpty()) root.deleteRecursively()
-                buildString {
-                    append(
-                        "$copied files → " +
-                            if (rootsWritten.size == 1) rootsWritten.first() else rootsWritten.joinToString(),
-                    )
-                    if (failedFiles.isNotEmpty()) append(" (skipped: ${failedFiles.joinToString()})")
-                }
+                FinalizeOutcome.Done(
+                    fileCount = copied,
+                    destinations = rootsWritten.toList(),
+                    skipped = failedFiles.toList(),
+                )
+            }
+            // Keep only our own structured failure as-is; any other platform failure
+            // (storage IO, security, …) is wrapped into a PLATFORM outcome so every
+            // finalize failure decodes to a localized headline (its detail stays raw).
+            when {
+                outcome.isSuccess -> outcome
+                FinalizeOutcome.decode(outcome.exceptionOrNull()?.message) != null -> outcome
+                else -> failure(
+                    FinalizeOutcome.Failed(
+                        cause = FinalizeOutcome.FailureCause.PLATFORM,
+                        detail = listOf(describe(outcome.exceptionOrNull())),
+                    ),
+                )
             }
         }
+
+    /** A finalize failure as `Result.failure` — the outcome rides `exception.message`. */
+    private fun failure(outcome: FinalizeOutcome.Failed): Result<FinalizeOutcome> =
+        Result.failure(IllegalStateException(outcome.encode()))
+
+    /** Raw detail for a wrapped platform failure: the cause message, or the class name. */
+    private fun describe(t: Throwable?): String =
+        t?.message ?: t?.javaClass?.simpleName ?: "unknown error"
 
     /**
      * MediaStore insert (IS_PENDING → copy → publish); returns the destination label.
