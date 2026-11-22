@@ -1,11 +1,14 @@
 package com.surgemusic.app.ui.search
 
+import com.surgemusic.core.downloads.DownloadItem
+import com.surgemusic.core.downloads.DownloadState
 import com.surgemusic.core.model.MediaInfo
 import com.surgemusic.core.model.MediaKind
 import com.surgemusic.core.model.SearchResultPage
 import com.surgemusic.core.model.SearchResultRow
 import com.surgemusic.core.tracker.TrackerError
 import com.surgemusic.core.tracker.TrackerErrorKind
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -15,8 +18,11 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Search screen state machine (plan Task 6). [Loading]/[Error] cover the *first* search of a
@@ -82,6 +88,23 @@ internal fun parseRutrackerDate(text: String): Long? {
 }
 
 /**
+ * One loaded row plus everything derived from it, computed exactly once when the row's
+ * page arrives (B2): the media classification [info] (shared by the format/quality filter
+ * and the row chips), its audio-quality bit [lossless], and the sort keys [dateKey] /
+ * [titleKey]. Before B2 the filter re-ran `MediaInfo.fromTitle` (~50 regex scans) per row
+ * on every change and the sort comparators re-parsed dates / re-lowercased titles inside
+ * the comparator — all recomputed work on the main thread. Raw `SearchResultRow`s stay
+ * byte-identical in [SearchViewModel.results] (tracker order).
+ */
+data class ClassifiedRow(
+    val row: SearchResultRow,
+    val info: MediaInfo,
+    val lossless: Boolean?,
+    val dateKey: Long?,
+    val titleKey: String,
+)
+
+/**
  * Search view model: query, accumulated results and the [SearchUiState] machine.
  *
  * The search function is constructor-injected (`(query, start) -> Result<SearchResultPage>`)
@@ -94,18 +117,34 @@ internal fun parseRutrackerDate(text: String): Long? {
  * Loading more pages never leaves [SearchUiState.Ready] — [loadMoreState] carries the
  * inline footer progress/failure instead (B1). `retry()` re-runs the last attempted
  * operation (first search or load-more).
+ *
+ * Row classification pipeline (B2): each page is classified into [ClassifiedRow]s once,
+ * off the main thread ([classifyDispatcher]) — [results] projects the raw rows back out,
+ * [visibleResults] filters/sorts the classified rows using the precomputed keys.
+ * [downloads] (production: the download queue's `items`) feeds [downloadStatus] so rows
+ * can show an already-queued/downloaded mark (B5).
  */
 class SearchViewModel(
     query: String = "",
     private val searchFn: suspend (query: String, start: Int) -> Result<SearchResultPage>,
+    private val classifyDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    downloads: StateFlow<List<DownloadItem>>? = null,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     private val _query = MutableStateFlow(query)
     val query: StateFlow<String> = _query.asStateFlow()
 
-    private val _results = MutableStateFlow<List<SearchResultRow>>(emptyList())
-    val results: StateFlow<List<SearchResultRow>> = _results.asStateFlow()
+    /** Classified rows in tracker (relevance) order as pages append — the single source of truth. */
+    private val _classifiedRows = MutableStateFlow<List<ClassifiedRow>>(emptyList())
+
+    /**
+     * Raw rows in tracker (relevance) order as pages append — the projection of the
+     * classified list (B2); classification never mutates or reorders the raw rows.
+     */
+    val results: StateFlow<List<SearchResultRow>> = _classifiedRows
+        .map { classified -> classified.map { it.row } }
+        .stateIn(scope, SharingStarted.Eagerly, emptyList())
 
     private val _sort = MutableStateFlow(SearchSort.RELEVANCE)
     val sort: StateFlow<SearchSort> = _sort.asStateFlow()
@@ -123,23 +162,29 @@ class SearchViewModel(
      * the current [SearchSort]; [results] itself stays in raw tracker (relevance) order as
      * pages append. RELEVANCE keeps that original order because `sortedWith` is stable and
      * its comparator reports all rows equal. No re-fetches — same client-side trade-off as
-     * the sort.
+     * the sort (which the UI says: B4). Filtering and sorting run over [ClassifiedRow]s
+     * whose classification and sort keys were computed once at page arrival (B2) — no
+     * per-change re-parsing — and the transform itself runs off the main thread
+     * ([classifyDispatcher]); the screen reads only the result.
      */
-    val visibleResults: StateFlow<List<SearchResultRow>> =
-        combine(results, _sort, _filterFormat, _filterAudioQuality) { rows, sort, format, audio ->
+    val visibleResults: StateFlow<List<ClassifiedRow>> =
+        combine(_classifiedRows, _sort, _filterFormat, _filterAudioQuality) { rows, sort, format, audio ->
             rows
-                .filter { matchesFilter(it, format, audio) }
+                .filter { it.matches(format, audio) }
                 .sortedWith(comparatorFor(sort))
-        }.stateIn(scope, SharingStarted.Eagerly, emptyList())
+        }
+            .flowOn(classifyDispatcher)
+            .stateIn(scope, SharingStarted.Eagerly, emptyList())
 
     /**
-     * [results] re-sorted client-side by the current [SearchSort]; [results] itself stays in
-     * raw tracker (relevance) order as pages append. RELEVANCE keeps that original order
-     * because `sortedWith` is stable and its comparator reports all rows equal.
+     * topicId → [DownloadState] for everything currently in the download queue (B5: the
+     * search rows mark topics already queued/downloaded). Null [downloads] (tests without
+     * queue wiring) keeps this permanently empty.
      */
-    val sortedResults: StateFlow<List<SearchResultRow>> =
-        combine(results, _sort) { rows, sort -> rows.sortedWith(comparatorFor(sort)) }
-            .stateIn(scope, SharingStarted.Eagerly, emptyList())
+    val downloadStatus: StateFlow<Map<Long, DownloadState>> =
+        downloads?.map { items -> items.associate { it.request.topicId to it.state } }
+            ?.stateIn(scope, SharingStarted.Eagerly, emptyMap())
+            ?: MutableStateFlow(emptyMap())
 
     private val _uiState = MutableStateFlow<SearchUiState>(SearchUiState.Idle)
     val uiState: StateFlow<SearchUiState> = _uiState.asStateFlow()
@@ -147,6 +192,13 @@ class SearchViewModel(
     /** Load-more progress shown inline in the list footer; reset by a fresh search. */
     private val _loadMoreState = MutableStateFlow(LoadMoreState())
     val loadMoreState: StateFlow<LoadMoreState> = _loadMoreState.asStateFlow()
+
+    /**
+     * Regression guard for B2 (cheap, test-visible): total rows classified since
+     * construction — exactly one per loaded row. Filter/sort changes must not move it.
+     */
+    internal var rowsClassified: Int = 0
+        private set
 
     /** Start offset for the next loadMore; grows with each successful page. */
     private var nextStart: Int = 0
@@ -205,7 +257,7 @@ class SearchViewModel(
         searchJob = scope.launch {
             searchFn(q, 0).fold(
                 onSuccess = { page ->
-                    _results.value = page.rows
+                    _classifiedRows.value = classify(page.rows)
                     nextStart = page.start + page.rows.size
                     _uiState.value = SearchUiState.Ready(hasMore = page.rows.isNotEmpty())
                 },
@@ -246,8 +298,9 @@ class SearchViewModel(
                 onSuccess = { page ->
                     // Pages occasionally re-serve rows already loaded; LazyColumn keys rows by
                     // topicId, so a duplicate would crash recomposition — append only unseen ones.
-                    val known = _results.value.mapTo(mutableSetOf()) { it.topicId }
-                    _results.value = _results.value + page.rows.filter { it.topicId !in known }
+                    val known = _classifiedRows.value.mapTo(mutableSetOf()) { it.row.topicId }
+                    val fresh = page.rows.filter { it.topicId !in known }
+                    _classifiedRows.value = _classifiedRows.value + classify(fresh)
                     nextStart = page.start + page.rows.size
                     _uiState.value = SearchUiState.Ready(hasMore = page.rows.isNotEmpty())
                     _loadMoreState.value = LoadMoreState()
@@ -275,30 +328,48 @@ class SearchViewModel(
     private fun Throwable.isAuthError(): Boolean =
         this is TrackerError && kind == TrackerErrorKind.AUTH
 
-    /** Stable comparators; equal keys fall back to [SearchResultRow.topicId] ascending. */
-    private fun comparatorFor(sort: SearchSort): Comparator<SearchResultRow> = when (sort) {
+    /**
+     * Classify [rows] into [ClassifiedRow]s once (B2): [MediaInfo.fromTitle], its lossless
+     * bit and the sort keys all run here, on [classifyDispatcher] — never per filter/sort
+     * change and never during composition.
+     */
+    private suspend fun classify(rows: List<SearchResultRow>): List<ClassifiedRow> =
+        withContext(classifyDispatcher) {
+            rows.map { row ->
+                val info = MediaInfo.fromTitle(row.title, row.forumName)
+                ClassifiedRow(
+                    row = row,
+                    info = info,
+                    lossless = info.lossless,
+                    dateKey = parseRutrackerDate(row.dateText),
+                    titleKey = row.title.lowercase(),
+                )
+            }.also { rowsClassified += it.size }
+        }
+
+    /** Stable comparators over precomputed keys; equal keys fall back to topic id ascending. */
+    private fun comparatorFor(sort: SearchSort): Comparator<ClassifiedRow> = when (sort) {
         // All-equal comparator: `sortedWith` is stable, so the tracker (relevance) order survives.
         SearchSort.RELEVANCE -> Comparator { _, _ -> 0 }
-        SearchSort.SEEDS -> compareByDescending<SearchResultRow> { it.seeds }.thenBy { it.topicId }
-        SearchSort.SIZE -> compareByDescending<SearchResultRow> { it.sizeBytes }.thenBy { it.topicId }
-        SearchSort.DATE -> compareByDescending<SearchResultRow> { parseRutrackerDate(it.dateText) ?: Long.MIN_VALUE }
-            .thenBy { it.topicId }
-        SearchSort.TITLE -> compareBy<SearchResultRow> { it.title.lowercase() }.thenBy { it.topicId }
+        SearchSort.SEEDS -> compareByDescending<ClassifiedRow> { it.row.seeds }.thenBy { it.row.topicId }
+        SearchSort.SIZE -> compareByDescending<ClassifiedRow> { it.row.sizeBytes }.thenBy { it.row.topicId }
+        SearchSort.DATE -> compareByDescending<ClassifiedRow> { it.dateKey ?: Long.MIN_VALUE }
+            .thenBy { it.row.topicId }
+        SearchSort.TITLE -> compareBy<ClassifiedRow> { it.titleKey }.thenBy { it.row.topicId }
     }
 
     /**
-     * Client-side row predicate: [MediaInfo.fromTitle] classifies each row (the same
-     * classification the row chips display), format compares [MediaKind]s, quality applies
-     * to audio rows only — unclassifiable audio (`MediaInfo.lossless == null`) stays visible
-     * rather than silently vanishing under a quality filter.
+     * Client-side row predicate over the precomputed classification (B2 — no re-parse):
+     * format compares [MediaKind]s, quality applies to audio rows only — unclassifiable
+     * audio ([ClassifiedRow.lossless] == null) stays visible rather than silently vanishing
+     * under a quality filter.
      */
-    private fun matchesFilter(row: SearchResultRow, format: MediaKind?, audio: AudioQuality?): Boolean {
+    private fun ClassifiedRow.matches(format: MediaKind?, audio: AudioQuality?): Boolean {
         if (format == null && audio == null) return true
-        val info = MediaInfo.fromTitle(row.title, row.forumName)
         if (format != null && info.kind != format) return false
         if (audio != null) {
             if (info.kind != MediaKind.AUDIO) return false
-            val lossless = info.lossless ?: return true
+            val lossless = lossless ?: return true
             return lossless == (audio == AudioQuality.LOSSLESS)
         }
         return true

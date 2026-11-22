@@ -82,11 +82,14 @@ actual object AppContainer {
         session = { sessionStore.session.value?.let { it.cookieHeader to it.userAgent } },
     )
 
-    /** Search view model for the Search tab (Task 6). */
+    /** Search view model for the Search tab (Task 6; queue feed for the B5 row marks). */
     val searchViewModel: SearchViewModel by lazy {
-        SearchViewModel(searchFn = { query, start ->
-            trackerClient().search(SearchQuery(text = query, start = start))
-        })
+        SearchViewModel(
+            searchFn = { query, start ->
+                trackerClient().search(SearchQuery(text = query, start = start))
+            },
+            downloads = downloadManager.items,
+        )
     }
 
     /** App settings (Task 7): SharedPreferences-backed StateFlows. */

@@ -51,7 +51,7 @@ data class MediaInfo(
                 quality != null && quality.startsWith("DSD") -> true
                 quality != null && quality.endsWith("MHz") -> true // 1bit/xMHz DSD family
                 quality != null && quality.endsWith("kbps") -> false
-                quality != null && Regex("V\\d").matches(quality) -> false // V0/V2 lame presets
+                quality != null && RE_V_QUALITY.matches(quality) -> false // V0/V2 lame presets
                 tags.any { it == "SACD-R" || it == "DVD-A" || it == "Hi-Res" } -> true
                 else -> null
             }
@@ -156,6 +156,9 @@ data class MediaInfo(
         private val RE_LOSSLESS = Regex(tok("lossless"))
         private val RE_BITRATE = Regex("(?<![a-z0-9])(vbr\\s+)?(\\d{2,3})\\s*kbps(?![a-z0-9])")
         private val RE_LAME = Regex("(?<![a-z0-9])v(\\d)(?![a-z0-9])") // V0 / V2 presets
+
+        /** Full-match `V\d` on a parsed [MediaInfo.quality] (V0/V2 lame presets); compiled once. */
+        private val RE_V_QUALITY = Regex("V\\d")
 
         private val RE_TR24 = Regex("\\[trm?24\\]") // [TR24] / [TRM24] — 24-bit transfer
         private val RE_TR16 = Regex("\\[tr16\\]")

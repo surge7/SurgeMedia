@@ -40,6 +40,27 @@ interface AppStrings {
     /** Shown when the filter hides every loaded result: [loaded] is how many rows are held. */
     fun filterHidesAll(loaded: Int): String
 
+    // Search B2/B4/B5 additions
+    val clearQuery: String
+
+    /** B4: the client-side sort reorders only the pages loaded so far — the UI says so. */
+    val sortScopeHint: String
+
+    /** Result count line above the list: [count] rows shown (no filter active). */
+    fun resultCount(count: Int): String
+
+    /** Result count line while a filter is active: [visible] of [loaded] loaded rows shown. */
+    fun resultCountFiltered(visible: Int, loaded: Int): String
+
+    /** Accessible description of a result row's meta line (forum, size, seeds/leechs, date). */
+    fun rowMetaDescription(forum: String, size: String, seeds: Int, leechs: Int, date: String): String
+
+    /** Search-row mark for a topic already in the download queue. */
+    val inDownloads: String
+
+    /** Search-row mark for a topic whose download is finished. */
+    val alreadyDownloaded: String
+
     // Sort bar
     val sortByLabel: String
     val sortByRelevance: String
@@ -222,6 +243,16 @@ object EnStrings : AppStrings {
     override val clearFilter = "Clear filter"
     override fun filterHidesAll(loaded: Int) =
         "No loaded result matches the filter — 0 of $loaded shown."
+
+    override val clearQuery = "Clear search"
+    override val sortScopeHint = "Sorting covers the results loaded so far."
+    override fun resultCount(count: Int) = if (count == 1) "1 result" else "$count results"
+    override fun resultCountFiltered(visible: Int, loaded: Int) =
+        "Showing $visible of $loaded results"
+    override fun rowMetaDescription(forum: String, size: String, seeds: Int, leechs: Int, date: String) =
+        "$forum, $size, $seeds seeds, $leechs leechs, $date"
+    override val inDownloads = "In downloads"
+    override val alreadyDownloaded = "Downloaded"
 
     override val sortByLabel = "SORT"
     override val sortByRelevance = "Relevance"
@@ -408,6 +439,17 @@ object RuStrings : AppStrings {
     override val clearFilter = "Сбросить фильтр"
     override fun filterHidesAll(loaded: Int) =
         "Фильтру не соответствует ни один загруженный результат — показано 0 из $loaded."
+
+    override val clearQuery = "Очистить поиск"
+    override val sortScopeHint = "Сортировка охватывает только уже загруженные результаты."
+    override fun resultCount(count: Int) =
+        "$count " + ruPlural(count, "результат", "результата", "результатов")
+    override fun resultCountFiltered(visible: Int, loaded: Int) =
+        "Показано $visible из $loaded " + ruPlural(loaded, "результата", "результатов", "результатов")
+    override fun rowMetaDescription(forum: String, size: String, seeds: Int, leechs: Int, date: String) =
+        "$forum, $size, раздачи: $seeds, личи: $leechs, $date"
+    override val inDownloads = "В загрузках"
+    override val alreadyDownloaded = "Скачано"
 
     override val sortByLabel = "Сортировка"
     override val sortByRelevance = "По релевантности"

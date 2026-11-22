@@ -18,19 +18,23 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -39,10 +43,12 @@ import com.surgemusic.app.ui.components.SurgePanel
 import com.surgemusic.app.ui.components.SurgeTextButton
 import com.surgemusic.app.ui.components.SurgeTextField
 import com.surgemusic.app.ui.components.MediaFormatChips
+import com.surgemusic.app.ui.components.SurgeChip
 import com.surgemusic.app.ui.components.surgeGlow
 import com.surgemusic.app.ui.components.surgePanel
 import com.surgemusic.app.ui.strings.LocalStrings
-import com.surgemusic.core.model.MediaInfo
+import com.surgemusic.core.downloads.DownloadState
+import com.surgemusic.core.model.MediaKind
 import com.surgemusic.core.model.SearchResultRow
 import com.surgemusic.core.model.SizeParser
 import kotlinx.coroutines.flow.collect
@@ -59,6 +65,13 @@ import kotlinx.coroutines.flow.collect
  *     loading more pages keeps the list composed, showing inline footer progress and an
  *     explicit Retry on failure; the next page also auto-loads when the list end scrolls
  *     into view ([AutoLoadMoreThreshold] rows from the bottom).
+ * - Rows render from the view model's [ClassifiedRow]s (B2): the media classification was
+ *     computed once at page arrival, off the main thread — nothing re-parses titles during
+ *     composition.
+ * - The sort bar states its scope (B4): sorting reorders the pages loaded so far only.
+ * - Rows marked "In downloads"/"Downloaded" (B5): topics already in the download queue
+ *     ([SearchViewModel.downloadStatus]); the query field gets a clear button, the list a
+ *     result count, and the meta line a spoken seeds/leechs description.
  * - Pull-to-refresh is not required (plan).
  * - [selectedTopicId] highlights the row currently open in the details pane — the tablet
  *     list-detail layout keeps the list visible beside Details, so the selection must
@@ -82,6 +95,7 @@ fun SearchScreen(
     val filterFormat by viewModel.formatFilter.collectAsState()
     val filterQuality by viewModel.audioQualityFilter.collectAsState()
     val sorted by viewModel.visibleResults.collectAsState()
+    val downloadStatus by viewModel.downloadStatus.collectAsState()
     val uiState by viewModel.uiState.collectAsState()
     val loadMoreState by viewModel.loadMoreState.collectAsState()
     val strings = LocalStrings.current
@@ -105,6 +119,16 @@ fun SearchScreen(
                     onSearch = { if (query.isNotBlank()) viewModel.search() },
                 ),
             )
+            // B5: clear the query field without going through the keyboard.
+            if (query.isNotEmpty()) {
+                IconButton(onClick = { viewModel.onQueryChange("") }) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = strings.clearQuery,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
             Spacer(Modifier.width(8.dp))
             SurgeButton(
                 text = strings.searchButton,
@@ -126,6 +150,29 @@ fun SearchScreen(
                 onSelect = viewModel::setSort,
                 modifier = Modifier.padding(top = 8.dp),
             )
+            // B4 (owner decision: sorting stays client-side): say what it covers — only the
+            // pages loaded so far, newest pages included as they arrive.
+            Text(
+                text = strings.sortScopeHint,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+            // B5: result count — how many rows are shown (and of how many loaded, when a
+            // filter is active; the all-hidden case gets its own state below).
+            if (sorted.isNotEmpty()) {
+                val countText = if (filterFormat != null || filterQuality != null) {
+                    strings.resultCountFiltered(sorted.size, results.size)
+                } else {
+                    strings.resultCount(sorted.size)
+                }
+                Text(
+                    text = countText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+            }
         }
 
         when (val state = uiState) {
@@ -161,10 +208,11 @@ fun SearchScreen(
                             .weight(1f)
                             .imePadding(),
                     ) {
-                        items(sorted, key = { it.topicId }) { row ->
+                        items(sorted, key = { it.row.topicId }) { classified ->
                             ResultRowItem(
-                                row = row,
-                                selected = row.topicId == selectedTopicId,
+                                item = classified,
+                                selected = classified.row.topicId == selectedTopicId,
+                                downloadState = downloadStatus[classified.row.topicId],
                                 onShowDetails = onShowDetails,
                             )
                         }
@@ -234,10 +282,13 @@ private fun Hint(text: String) {
 
 @Composable
 private fun ResultRowItem(
-    row: SearchResultRow,
+    item: ClassifiedRow,
     selected: Boolean,
+    downloadState: DownloadState?,
     onShowDetails: (SearchResultRow) -> Unit,
 ) {
+    val row = item.row
+    val strings = LocalStrings.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -263,16 +314,32 @@ private fun ResultRowItem(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
+            val size = SizeParser.formatBytes(row.sizeBytes)
             Text(
-                text = "${row.forumName} · ${SizeParser.formatBytes(row.sizeBytes)} · " +
-                    "↑${row.seeds} ↓${row.leechs} · ${row.dateText}",
+                text = "${row.forumName} · $size · ↑${row.seeds} ↓${row.leechs} · ${row.dateText}",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                // B5: the bare ↑/↓ arrows are not meaningful to screen readers — speak the
+                // whole meta line with the seed/leech counts spelled out.
+                modifier = Modifier.semantics {
+                    contentDescription = strings.rowMetaDescription(
+                        row.forumName, size, row.seeds, row.leechs, row.dateText,
+                    )
+                },
             )
-            val mediaInfo = remember(row.topicId) { MediaInfo.fromTitle(row.title, row.forumName) }
-            MediaFormatChips(mediaInfo, Modifier.padding(top = 4.dp))
+            val mark = queueMark(downloadState)
+            if (item.info.kind != MediaKind.UNKNOWN || mark != null) {
+                Row(
+                    modifier = Modifier.padding(top = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    MediaFormatChips(item.info) // classification from page arrival — no re-parse (B2)
+                    mark?.let { (text, color) -> SurgeChip(text = text, color = color) }
+                }
+            }
         }
         Icon(
             imageVector = Icons.Rounded.ChevronRight,
@@ -283,6 +350,25 @@ private fun ResultRowItem(
                 MaterialTheme.colorScheme.onSurfaceVariant
             },
         )
+    }
+}
+
+/**
+ * B5 row mark for a topic's queue state: "Downloaded" (tertiary, matching the Downloads
+ * tab's DONE chip) once finished, "In downloads" (primary) while queued/paused/running;
+ * null for not-queued, failed and cancelled topics — nothing to announce there.
+ */
+@Composable
+private fun queueMark(state: DownloadState?): Pair<String, Color>? {
+    val strings = LocalStrings.current
+    return when (state) {
+        DownloadState.DONE -> strings.alreadyDownloaded to MaterialTheme.colorScheme.tertiary
+        DownloadState.QUEUED,
+        DownloadState.DOWNLOADING,
+        DownloadState.PAUSED,
+        DownloadState.FINALIZING,
+        -> strings.inDownloads to MaterialTheme.colorScheme.primary
+        else -> null
     }
 }
 

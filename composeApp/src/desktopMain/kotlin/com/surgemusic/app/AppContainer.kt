@@ -157,11 +157,14 @@ actual object AppContainer {
         session = { sessionStore.session.value?.let { it.cookieHeader to it.userAgent } },
     )
 
-    /** Search view model for the Search tab. */
+    /** Search view model for the Search tab (queue feed for the B5 row marks). */
     val searchViewModel: SearchViewModel by lazy {
-        SearchViewModel(searchFn = { query, start ->
-            trackerClient().search(SearchQuery(text = query, start = start))
-        })
+        SearchViewModel(
+            searchFn = { query, start ->
+                trackerClient().search(SearchQuery(text = query, start = start))
+            },
+            downloads = downloadManager.items,
+        )
     }
 
     /**

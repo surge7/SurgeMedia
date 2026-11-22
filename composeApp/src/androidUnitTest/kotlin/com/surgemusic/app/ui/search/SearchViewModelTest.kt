@@ -1,5 +1,9 @@
 package com.surgemusic.app.ui.search
 
+import com.surgemusic.core.downloads.DownloadItem
+import com.surgemusic.core.downloads.DownloadRequest
+import com.surgemusic.core.downloads.DownloadState
+import com.surgemusic.core.model.MediaInfo
 import com.surgemusic.core.model.MediaKind
 import com.surgemusic.core.model.SearchResultPage
 import com.surgemusic.core.model.SearchResultRow
@@ -8,6 +12,7 @@ import com.surgemusic.core.tracker.TrackerErrorKind
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
@@ -25,6 +30,9 @@ import kotlin.test.assertTrue
  * SearchViewModel with a constructor-injected fake search function (plan Task 6 Step 1).
  * `Dispatchers.setMain` overrides the production `Dispatchers.Main` scope with an
  * unconfined test dispatcher, so launched work completes synchronously in the test body.
+ * The B2 classification pipeline runs on the injected [SearchViewModel] classify
+ * dispatcher — tests pass `Dispatchers.Unconfined` so classification also completes
+ * synchronously (production defaults to `Dispatchers.Default`, off the main thread).
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class SearchViewModelTest {
@@ -55,7 +63,10 @@ class SearchViewModelTest {
     @Test
     fun searchLoadsFirstPageIntoResultsAndSetsReady() {
         val page1 = SearchResultPage(rows = listOf(row(1), row(2)), start = 0)
-        val vm = SearchViewModel(searchFn = { _, _ -> Result.success(page1) })
+        val vm = SearchViewModel(
+            searchFn = { _, _ -> Result.success(page1) },
+            classifyDispatcher = Dispatchers.Unconfined,
+        )
 
         vm.onQueryChange("pink floyd")
         vm.search()
@@ -72,7 +83,10 @@ class SearchViewModelTest {
             2 to SearchResultPage(rows = listOf(row(3)), start = 2),
             3 to SearchResultPage(rows = emptyList(), start = 3),
         )
-        val vm = SearchViewModel(searchFn = { _, start -> Result.success(pages.getValue(start)) })
+        val vm = SearchViewModel(
+            searchFn = { _, start -> Result.success(pages.getValue(start)) },
+            classifyDispatcher = Dispatchers.Unconfined,
+        )
 
         vm.onQueryChange("pink floyd")
         vm.search()
@@ -91,6 +105,7 @@ class SearchViewModelTest {
     fun authErrorSetsNeedsLogin() {
         val vm = SearchViewModel(
             searchFn = { _, _ -> Result.failure(TrackerError("session expired", TrackerErrorKind.AUTH)) },
+            classifyDispatcher = Dispatchers.Unconfined,
         )
 
         vm.onQueryChange("pink floyd")
@@ -105,6 +120,7 @@ class SearchViewModelTest {
     fun nonAuthErrorDoesNotAskForLogin() {
         val vm = SearchViewModel(
             searchFn = { _, _ -> Result.failure(TrackerError("connection reset", TrackerErrorKind.NETWORK)) },
+            classifyDispatcher = Dispatchers.Unconfined,
         )
 
         vm.onQueryChange("pink floyd")
@@ -116,7 +132,10 @@ class SearchViewModelTest {
 
     @Test
     fun emptyFirstPageMeansNoMoreResults() {
-        val vm = SearchViewModel(searchFn = { _, _ -> Result.success(SearchResultPage(rows = emptyList(), start = 0)) })
+        val vm = SearchViewModel(
+            searchFn = { _, _ -> Result.success(SearchResultPage(rows = emptyList(), start = 0)) },
+            classifyDispatcher = Dispatchers.Unconfined,
+        )
 
         vm.onQueryChange("nothing matches this")
         vm.search()
@@ -129,13 +148,16 @@ class SearchViewModelTest {
     @Test
     fun loadMoreKeepsListReadyAndReportsInFlightWhilePageLoads() {
         val gate = CompletableDeferred<Unit>()
-        val vm = SearchViewModel(searchFn = { _, start ->
-            if (start == 0) Result.success(SearchResultPage(rows = listOf(row(1)), start = 0))
-            else {
-                gate.await() // hold the load-more in flight until the test releases it
-                Result.success(SearchResultPage(rows = listOf(row(2)), start = start))
-            }
-        })
+        val vm = SearchViewModel(
+            searchFn = { _, start ->
+                if (start == 0) Result.success(SearchResultPage(rows = listOf(row(1)), start = 0))
+                else {
+                    gate.await() // hold the load-more in flight until the test releases it
+                    Result.success(SearchResultPage(rows = listOf(row(2)), start = start))
+                }
+            },
+            classifyDispatcher = Dispatchers.Unconfined,
+        )
 
         vm.onQueryChange("pink floyd")
         vm.search()
@@ -157,11 +179,14 @@ class SearchViewModelTest {
     fun failedLoadMoreKeepsResultsAndRetriesSamePageStart() {
         var calls = 0
         val goodPage = SearchResultPage(rows = listOf(row(1)), start = 0)
-        val vm = SearchViewModel(searchFn = { _, start ->
-            calls++
-            if (calls == 2) Result.failure(TrackerError("timeout", TrackerErrorKind.NETWORK))
-            else Result.success(if (start == 0) goodPage else SearchResultPage(rows = listOf(row(2)), start = start))
-        })
+        val vm = SearchViewModel(
+            searchFn = { _, start ->
+                calls++
+                if (calls == 2) Result.failure(TrackerError("timeout", TrackerErrorKind.NETWORK))
+                else Result.success(if (start == 0) goodPage else SearchResultPage(rows = listOf(row(2)), start = start))
+            },
+            classifyDispatcher = Dispatchers.Unconfined,
+        )
 
         vm.onQueryChange("pink floyd")
         vm.search()
@@ -186,12 +211,15 @@ class SearchViewModelTest {
     @Test
     fun freshSearchResetsInlineLoadMoreState() {
         var calls = 0
-        val vm = SearchViewModel(searchFn = { _, _ ->
-            calls++
-            if (calls == 1) Result.success(SearchResultPage(rows = listOf(row(1)), start = 0))
-            else if (calls == 2) Result.failure(TrackerError("timeout", TrackerErrorKind.NETWORK))
-            else Result.success(SearchResultPage(rows = listOf(row(2)), start = 0))
-        })
+        val vm = SearchViewModel(
+            searchFn = { _, _ ->
+                calls++
+                if (calls == 1) Result.success(SearchResultPage(rows = listOf(row(1)), start = 0))
+                else if (calls == 2) Result.failure(TrackerError("timeout", TrackerErrorKind.NETWORK))
+                else Result.success(SearchResultPage(rows = listOf(row(2)), start = 0))
+            },
+            classifyDispatcher = Dispatchers.Unconfined,
+        )
 
         vm.onQueryChange("pink floyd")
         vm.search()
@@ -207,34 +235,40 @@ class SearchViewModelTest {
     }
 
     @Test
-    fun seedsSortReordersSortedResultsWhileRawResultsKeepTrackerOrder() {
+    fun seedsSortReordersVisibleResultsWhileRawResultsKeepTrackerOrder() {
         val page = SearchResultPage(
             rows = listOf(row(1).copy(seeds = 3), row(2).copy(seeds = 30), row(3).copy(seeds = 10)),
             start = 0,
         )
-        val vm = SearchViewModel(searchFn = { _, _ -> Result.success(page) })
+        val vm = SearchViewModel(
+            searchFn = { _, _ -> Result.success(page) },
+            classifyDispatcher = Dispatchers.Unconfined,
+        )
 
         vm.onQueryChange("pink floyd")
         vm.search()
         vm.setSort(SearchSort.SEEDS)
 
-        assertEquals(listOf(2L, 3L, 1L), vm.sortedResults.value.map { it.topicId })
+        assertEquals(listOf(2L, 3L, 1L), vm.visibleResults.value.map { it.row.topicId })
         assertEquals(listOf(1L, 2L, 3L), vm.results.value.map { it.topicId }, "raw results stay in tracker order")
     }
 
     @Test
     fun relevanceSortPreservesTrackerOrder() {
         val page = SearchResultPage(rows = listOf(row(2).copy(seeds = 1), row(1).copy(seeds = 9)), start = 0)
-        val vm = SearchViewModel(searchFn = { _, _ -> Result.success(page) })
+        val vm = SearchViewModel(
+            searchFn = { _, _ -> Result.success(page) },
+            classifyDispatcher = Dispatchers.Unconfined,
+        )
 
         vm.onQueryChange("pink floyd")
         vm.search()
 
-        assertEquals(listOf(2L, 1L), vm.sortedResults.value.map { it.topicId }, "default sort is tracker order")
+        assertEquals(listOf(2L, 1L), vm.visibleResults.value.map { it.row.topicId }, "default sort is tracker order")
 
         vm.setSort(SearchSort.SEEDS) // toggle away and back: RELEVANCE must restore original order
         vm.setSort(SearchSort.RELEVANCE)
-        assertEquals(listOf(2L, 1L), vm.sortedResults.value.map { it.topicId })
+        assertEquals(listOf(2L, 1L), vm.visibleResults.value.map { it.row.topicId })
     }
 
     @Test
@@ -243,12 +277,15 @@ class SearchViewModelTest {
             0 to SearchResultPage(rows = listOf(row(1).copy(seeds = 3), row(2).copy(seeds = 10)), start = 0),
             2 to SearchResultPage(rows = listOf(row(3).copy(seeds = 30)), start = 2),
         )
-        val vm = SearchViewModel(searchFn = { _, start -> Result.success(pages.getValue(start)) })
+        val vm = SearchViewModel(
+            searchFn = { _, start -> Result.success(pages.getValue(start)) },
+            classifyDispatcher = Dispatchers.Unconfined,
+        )
 
         vm.onQueryChange("pink floyd")
         vm.search()
         vm.setSort(SearchSort.SEEDS)
-        assertEquals(listOf(2L, 1L), vm.sortedResults.value.map { it.topicId })
+        assertEquals(listOf(2L, 1L), vm.visibleResults.value.map { it.row.topicId })
 
         vm.loadMore()
 
@@ -256,7 +293,7 @@ class SearchViewModelTest {
         assertEquals(listOf(1L, 2L, 3L), vm.results.value.map { it.topicId }, "raw pages append in tracker order")
         assertEquals(
             listOf(3L, 2L, 1L),
-            vm.sortedResults.value.map { it.topicId },
+            vm.visibleResults.value.map { it.row.topicId },
             "appended page is merged and re-sorted: its high-seed row comes first",
         )
     }
@@ -278,7 +315,10 @@ class SearchViewModelTest {
             ),
             start = 0,
         )
-        val vm = SearchViewModel(searchFn = { _, _ -> Result.success(page) })
+        val vm = SearchViewModel(
+            searchFn = { _, _ -> Result.success(page) },
+            classifyDispatcher = Dispatchers.Unconfined,
+        )
 
         vm.onQueryChange("pink floyd")
         vm.search()
@@ -286,8 +326,34 @@ class SearchViewModelTest {
 
         assertEquals(
             listOf(1L, 2L, 3L),
-            vm.sortedResults.value.map { it.topicId },
+            vm.visibleResults.value.map { it.row.topicId },
             "2-Окт-26 sorts above 28-Фев-26; the unparseable dateText sinks last",
+        )
+    }
+
+    @Test
+    fun titleSortUsesThePrecomputedLowercaseKey() {
+        val page = SearchResultPage(
+            rows = listOf(
+                row(3).copy(title = "beta album"),
+                row(1).copy(title = "Alpha Album"),
+                row(2).copy(title = "ALPHA ALBUM II"),
+            ),
+            start = 0,
+        )
+        val vm = SearchViewModel(
+            searchFn = { _, _ -> Result.success(page) },
+            classifyDispatcher = Dispatchers.Unconfined,
+        )
+
+        vm.onQueryChange("pink floyd")
+        vm.search()
+        vm.setSort(SearchSort.TITLE)
+
+        assertEquals(
+            listOf(1L, 2L, 3L),
+            vm.visibleResults.value.map { it.row.topicId },
+            "titles sort case-insensitively from the key derived at classification time",
         )
     }
 
@@ -299,18 +365,19 @@ class SearchViewModelTest {
                 gate.await() // hold the search in Loading until the test releases it
                 Result.success(SearchResultPage(rows = listOf(row(1).copy(seeds = 99)), start = 0))
             },
+            classifyDispatcher = Dispatchers.Unconfined,
         )
 
         vm.onQueryChange("pink floyd")
         vm.search() // runs unconfined until gate.await() suspends
 
         assertIs<SearchUiState.Loading>(vm.uiState.value)
-        vm.setSort(SearchSort.SEEDS) // safe mid-flight: sortedResults just re-sorts the empty list
+        vm.setSort(SearchSort.SEEDS) // safe mid-flight: visibleResults just re-sorts the empty list
 
         gate.complete(Unit)
 
         assertIs<SearchUiState.Ready>(vm.uiState.value)
-        assertEquals(listOf(1L), vm.sortedResults.value.map { it.topicId }, "sortedResults updates once results land")
+        assertEquals(listOf(1L), vm.visibleResults.value.map { it.row.topicId }, "visibleResults updates once results land")
     }
 
     @Test
@@ -320,10 +387,13 @@ class SearchViewModelTest {
             0 to SearchResultPage(rows = listOf(row(1)), start = 0),
             1 to SearchResultPage(rows = listOf(row(2)), start = 1),
         )
-        val vm = SearchViewModel(searchFn = { q, start ->
-            requested += q to start
-            Result.success(pages.getValue(start))
-        })
+        val vm = SearchViewModel(
+            searchFn = { q, start ->
+                requested += q to start
+                Result.success(pages.getValue(start))
+            },
+            classifyDispatcher = Dispatchers.Unconfined,
+        )
 
         vm.onQueryChange("pink floyd")
         vm.search()
@@ -342,15 +412,18 @@ class SearchViewModelTest {
     fun retryUsesOriginalQueryAfterFieldEdit() {
         val requested = mutableListOf<String>()
         var calls = 0
-        val vm = SearchViewModel(searchFn = { q, _ ->
-            requested += q
-            calls++
-            if (calls == 1) {
-                Result.failure(TrackerError("timeout", TrackerErrorKind.NETWORK))
-            } else {
-                Result.success(SearchResultPage(rows = listOf(row(1)), start = 0))
-            }
-        })
+        val vm = SearchViewModel(
+            searchFn = { q, _ ->
+                requested += q
+                calls++
+                if (calls == 1) {
+                    Result.failure(TrackerError("timeout", TrackerErrorKind.NETWORK))
+                } else {
+                    Result.success(SearchResultPage(rows = listOf(row(1)), start = 0))
+                }
+            },
+            classifyDispatcher = Dispatchers.Unconfined,
+        )
 
         vm.onQueryChange("pink floyd")
         vm.search() // fails
@@ -366,7 +439,10 @@ class SearchViewModelTest {
             0 to SearchResultPage(rows = listOf(row(1), row(2)), start = 0),
             2 to SearchResultPage(rows = listOf(row(2), row(3)), start = 2), // row(2) duplicated server-side
         )
-        val vm = SearchViewModel(searchFn = { _, start -> Result.success(pages.getValue(start)) })
+        val vm = SearchViewModel(
+            searchFn = { _, start -> Result.success(pages.getValue(start)) },
+            classifyDispatcher = Dispatchers.Unconfined,
+        )
 
         vm.onQueryChange("pink floyd")
         vm.search()
@@ -382,12 +458,15 @@ class SearchViewModelTest {
     @Test
     fun newSearchCancelsInFlightSearchAndOnlyFreshResultsLand() {
         val staleGate = CompletableDeferred<Unit>()
-        val vm = SearchViewModel(searchFn = { q, _ ->
-            if (q == "first") {
-                staleGate.await() // hold the stale search in-flight until the test cancels it
-            }
-            Result.success(SearchResultPage(rows = listOf(row(if (q == "first") 99 else 7)), start = 0))
-        })
+        val vm = SearchViewModel(
+            searchFn = { q, _ ->
+                if (q == "first") {
+                    staleGate.await() // hold the stale search in-flight until the test cancels it
+                }
+                Result.success(SearchResultPage(rows = listOf(row(if (q == "first") 99 else 7)), start = 0))
+            },
+            classifyDispatcher = Dispatchers.Unconfined,
+        )
 
         vm.onQueryChange("first")
         vm.search() // runs unconfined until staleGate.await() suspends
@@ -405,7 +484,7 @@ class SearchViewModelTest {
         )
     }
 
-    // --- filter pipeline (format + audio quality) ---
+    // --- B2: classification happens once per page arrival, not per filter/sort change ---
 
     /** Rows with distinct media: 1=video, 2=lossless audio (FLAC), 3=lossy audio (MP3). */
     private fun mediaRow(topicId: Long) = when (topicId) {
@@ -414,39 +493,103 @@ class SearchViewModelTest {
         else -> row(topicId).copy(title = "Kino - Collection, MP3, 320 kbps", forumName = "Rock (lossy)")
     }
 
-    private fun filterVm() = SearchViewModel(searchFn = { _, _ ->
-        Result.success(SearchResultPage(rows = listOf(mediaRow(1), mediaRow(2), mediaRow(3)), start = 0))
-    }).apply {
+    private fun filterVm() = SearchViewModel(
+        searchFn = { _, _ ->
+            Result.success(SearchResultPage(rows = listOf(mediaRow(1), mediaRow(2), mediaRow(3)), start = 0))
+        },
+        classifyDispatcher = Dispatchers.Unconfined,
+    ).apply {
         onQueryChange("floyd")
         search()
     }
 
     @Test
+    fun classificationDerivesInfoLosslessAndSortKeysOnce() {
+        val page = SearchResultPage(
+            rows = listOf(
+                row(1).copy(title = "Pink Floyd - WYWH, FLAC (tracks+.cue), lossless", dateText = "2-Окт-26"),
+                row(2).copy(title = "Kino - Collection, MP3, 320 kbps", dateText = "soon"),
+            ),
+            start = 0,
+        )
+        val vm = SearchViewModel(
+            searchFn = { _, _ -> Result.success(page) },
+            classifyDispatcher = Dispatchers.Unconfined,
+        )
+
+        vm.onQueryChange("x")
+        vm.search()
+
+        val flac = vm.visibleResults.value.first { it.row.topicId == 1L }
+        assertEquals(MediaInfo.fromTitle(flac.row.title, flac.row.forumName), flac.info)
+        assertEquals(MediaKind.AUDIO, flac.info.kind)
+        assertEquals(true, flac.lossless, "the lossless bit is captured at classification time")
+        assertEquals(2_026_1002L, flac.dateKey, "the date sort key is derived once from dateText")
+        assertEquals(flac.row.title.lowercase(), flac.titleKey, "the title sort key is lowercased once")
+
+        val mp3 = vm.visibleResults.value.first { it.row.topicId == 2L }
+        assertEquals(false, mp3.lossless)
+        assertNull(mp3.dateKey, "unparseable dateText yields no date key (sinks last under the date sort)")
+    }
+
+    @Test
+    fun rowsAreClassifiedOncePerPageNotPerFilterOrSortChange() {
+        val pages = mapOf(
+            0 to SearchResultPage(rows = listOf(row(1), row(2), row(3)), start = 0),
+            3 to SearchResultPage(rows = listOf(row(4)), start = 3),
+        )
+        val vm = SearchViewModel(
+            searchFn = { _, start -> Result.success(pages.getValue(start)) },
+            classifyDispatcher = Dispatchers.Unconfined,
+        )
+
+        vm.onQueryChange("pink floyd")
+        vm.search()
+        assertEquals(3, vm.rowsClassified, "each loaded row is classified exactly once at page arrival")
+
+        vm.setSort(SearchSort.SEEDS)
+        vm.setSort(SearchSort.TITLE)
+        vm.setFilterFormat(MediaKind.AUDIO)
+        vm.setFilterAudioQuality(AudioQuality.LOSSLESS)
+        vm.setFilterFormat(null)
+        assertEquals(
+            3,
+            vm.rowsClassified,
+            "filter and sort changes must reuse the page-arrival classification, not re-parse rows",
+        )
+
+        vm.loadMore()
+        assertEquals(4, vm.rowsClassified, "only the newly appended rows get classified")
+    }
+
+    // --- filter pipeline (format + audio quality) ---
+
+    @Test
     fun noFilterShowsAllRows() {
         val vm = filterVm()
-        assertEquals(listOf(1L, 2L, 3L), vm.visibleResults.value.map { it.topicId })
+        assertEquals(listOf(1L, 2L, 3L), vm.visibleResults.value.map { it.row.topicId })
     }
 
     @Test
     fun formatFilterKeepsOnlyMatchingKind() {
         val vm = filterVm()
         vm.setFilterFormat(MediaKind.AUDIO)
-        assertEquals(listOf(2L, 3L), vm.visibleResults.value.map { it.topicId }, "audio rows only")
+        assertEquals(listOf(2L, 3L), vm.visibleResults.value.map { it.row.topicId }, "audio rows only")
         vm.setFilterFormat(MediaKind.VIDEO)
-        assertEquals(listOf(1L), vm.visibleResults.value.map { it.topicId }, "video rows only")
+        assertEquals(listOf(1L), vm.visibleResults.value.map { it.row.topicId }, "video rows only")
         vm.setFilterFormat(null)
-        assertEquals(listOf(1L, 2L, 3L), vm.visibleResults.value.map { it.topicId }, "null = all")
+        assertEquals(listOf(1L, 2L, 3L), vm.visibleResults.value.map { it.row.topicId }, "null = all")
     }
 
     @Test
     fun qualityFilterKeepsOnlyMatchingAudio() {
         val vm = filterVm()
         vm.setFilterAudioQuality(AudioQuality.LOSSLESS)
-        assertEquals(listOf(2L), vm.visibleResults.value.map { it.topicId }, "quality set without format still implies audio")
+        assertEquals(listOf(2L), vm.visibleResults.value.map { it.row.topicId }, "quality set without format still implies audio")
         vm.setFilterAudioQuality(null)
         vm.setFilterFormat(MediaKind.AUDIO)
         vm.setFilterAudioQuality(AudioQuality.LOSSY)
-        assertEquals(listOf(3L), vm.visibleResults.value.map { it.topicId })
+        assertEquals(listOf(3L), vm.visibleResults.value.map { it.row.topicId })
     }
 
     @Test
@@ -454,7 +597,7 @@ class SearchViewModelTest {
         val vm = filterVm()
         vm.setFilterFormat(MediaKind.BOOK) // none of the three rows is a book
 
-        assertEquals(emptyList(), vm.visibleResults.value.map { it.topicId })
+        assertEquals(emptyList(), vm.visibleResults.value.map { it.row.topicId })
         assertEquals(
             3,
             vm.results.value.size,
@@ -468,18 +611,21 @@ class SearchViewModelTest {
         val vm = filterVm()
         vm.setFilterFormat(MediaKind.AUDIO)
         vm.setSort(SearchSort.SEEDS) // mediaRow seeds default to 5, tie → topicId ascending
-        assertEquals(listOf(2L, 3L), vm.visibleResults.value.map { it.topicId })
+        assertEquals(listOf(2L, 3L), vm.visibleResults.value.map { it.row.topicId })
     }
 
     @Test
     fun unclassifiableAudioStaysVisibleUnderQualityFilter() {
-        val vm = SearchViewModel(searchFn = { _, _ ->
-            Result.success(SearchResultPage(rows = listOf(row(9).copy(title = "Artist - Album (tracks)")), start = 0))
-        }).apply { onQueryChange("x"); search() }
+        val vm = SearchViewModel(
+            searchFn = { _, _ ->
+                Result.success(SearchResultPage(rows = listOf(row(9).copy(title = "Artist - Album (tracks)")), start = 0))
+            },
+            classifyDispatcher = Dispatchers.Unconfined,
+        ).apply { onQueryChange("x"); search() }
         vm.setFilterAudioQuality(AudioQuality.LOSSLESS)
         assertEquals(
             listOf(9L),
-            vm.visibleResults.value.map { it.topicId },
+            vm.visibleResults.value.map { it.row.topicId },
             "audio rows whose losslessness can't be parsed must not vanish under a quality filter",
         )
     }
@@ -493,6 +639,56 @@ class SearchViewModelTest {
         assertNull(vm.audioQualityFilter.value, "quality must reset when the format filter leaves AUDIO")
         // Re-selecting audio starts fresh at Any (null), not the stale LOSSLESS.
         vm.setFilterFormat(MediaKind.AUDIO)
-        assertEquals(listOf(2L, 3L), vm.visibleResults.value.map { it.topicId })
+        assertEquals(listOf(2L, 3L), vm.visibleResults.value.map { it.row.topicId })
+    }
+
+    // --- B5: queue feed for the already-queued/downloaded row marks ---
+
+    private fun queueItem(topicId: Long, state: DownloadState) = DownloadItem(
+        request = DownloadRequest(
+            id = "t-$topicId",
+            topicId = topicId,
+            title = "Artist — Album $topicId",
+            forumName = "Rock",
+            sizeBytes = 1_000,
+        ),
+        state = state,
+    )
+
+    @Test
+    fun downloadStatusMapsQueueItemsByTopicIdAndFollowsTheQueue() {
+        val queue = MutableStateFlow(
+            listOf(
+                queueItem(7L, DownloadState.QUEUED),
+                queueItem(8L, DownloadState.DONE),
+                queueItem(9L, DownloadState.FAILED),
+            ),
+        )
+        val vm = SearchViewModel(
+            searchFn = { _, _ -> Result.success(SearchResultPage(rows = emptyList(), start = 0)) },
+            classifyDispatcher = Dispatchers.Unconfined,
+            downloads = queue,
+        )
+
+        assertEquals(DownloadState.QUEUED, vm.downloadStatus.value[7L])
+        assertEquals(DownloadState.DONE, vm.downloadStatus.value[8L])
+        assertEquals(DownloadState.FAILED, vm.downloadStatus.value[9L])
+
+        queue.value = listOf(queueItem(7L, DownloadState.DONE)) // the download finished meanwhile
+        assertEquals(
+            DownloadState.DONE,
+            vm.downloadStatus.value[7L],
+            "the row mark follows the queue live: queued → downloaded",
+        )
+    }
+
+    @Test
+    fun noQueueWiringMeansEmptyDownloadStatus() {
+        val vm = SearchViewModel(
+            searchFn = { _, _ -> Result.success(SearchResultPage(rows = emptyList(), start = 0)) },
+            classifyDispatcher = Dispatchers.Unconfined,
+        )
+
+        assertTrue(vm.downloadStatus.value.isEmpty(), "no downloads feed → no row marks")
     }
 }
