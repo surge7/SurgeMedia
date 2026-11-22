@@ -17,6 +17,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -126,7 +127,34 @@ class SearchViewModelTest {
     }
 
     @Test
-    fun failedLoadMoreRetriesSamePageStart() {
+    fun loadMoreKeepsListReadyAndReportsInFlightWhilePageLoads() {
+        val gate = CompletableDeferred<Unit>()
+        val vm = SearchViewModel(searchFn = { _, start ->
+            if (start == 0) Result.success(SearchResultPage(rows = listOf(row(1)), start = 0))
+            else {
+                gate.await() // hold the load-more in flight until the test releases it
+                Result.success(SearchResultPage(rows = listOf(row(2)), start = start))
+            }
+        })
+
+        vm.onQueryChange("pink floyd")
+        vm.search()
+        vm.loadMore() // runs unconfined until gate.await() suspends
+
+        // B1: the loaded list must stay on screen while the next page loads.
+        assertIs<SearchUiState.Ready>(vm.uiState.value)
+        assertTrue(vm.loadMoreState.value.inFlight, "the footer shows inline progress while the page loads")
+
+        gate.complete(Unit)
+
+        assertIs<SearchUiState.Ready>(vm.uiState.value)
+        assertEquals(listOf(row(1), row(2)), vm.results.value)
+        assertFalse(vm.loadMoreState.value.inFlight)
+        assertNull(vm.loadMoreState.value.error)
+    }
+
+    @Test
+    fun failedLoadMoreKeepsResultsAndRetriesSamePageStart() {
         var calls = 0
         val goodPage = SearchResultPage(rows = listOf(row(1)), start = 0)
         val vm = SearchViewModel(searchFn = { _, start ->
@@ -139,12 +167,43 @@ class SearchViewModelTest {
         vm.search()
         vm.loadMore() // fails
 
-        assertIs<SearchUiState.Error>(vm.uiState.value)
-        vm.retry()
-
+        // B1: a failed load-more must not swap the list for the error banner — results stay
+        // Ready and the failure lands in the inline footer state instead.
         val state = assertIs<SearchUiState.Ready>(vm.uiState.value)
         assertTrue(state.hasMore)
+        assertEquals(listOf(row(1)), vm.results.value)
+        val error = assertNotNull(vm.loadMoreState.value.error)
+        assertEquals("timeout", error.message)
+        assertFalse(error.needsLogin)
+
+        vm.retry()
+
+        assertNull(vm.loadMoreState.value.error, "a successful retry clears the inline footer error")
+        assertFalse(vm.loadMoreState.value.inFlight)
         assertEquals(listOf(row(1), row(2)), vm.results.value)
+    }
+
+    @Test
+    fun freshSearchResetsInlineLoadMoreState() {
+        var calls = 0
+        val vm = SearchViewModel(searchFn = { _, _ ->
+            calls++
+            if (calls == 1) Result.success(SearchResultPage(rows = listOf(row(1)), start = 0))
+            else if (calls == 2) Result.failure(TrackerError("timeout", TrackerErrorKind.NETWORK))
+            else Result.success(SearchResultPage(rows = listOf(row(2)), start = 0))
+        })
+
+        vm.onQueryChange("pink floyd")
+        vm.search()
+        vm.loadMore() // fails, inline footer error set
+        assertNotNull(vm.loadMoreState.value.error)
+
+        vm.onQueryChange("dark side")
+        vm.search() // a fresh search must retire the stale load-more progress/error
+
+        assertEquals(LoadMoreState(), vm.loadMoreState.value)
+        assertIs<SearchUiState.Ready>(vm.uiState.value)
+        assertEquals(listOf(row(2)), vm.results.value, "a fresh search replaces the results")
     }
 
     @Test
@@ -388,6 +447,20 @@ class SearchViewModelTest {
         vm.setFilterFormat(MediaKind.AUDIO)
         vm.setFilterAudioQuality(AudioQuality.LOSSY)
         assertEquals(listOf(3L), vm.visibleResults.value.map { it.topicId })
+    }
+
+    @Test
+    fun filterHidingEverythingLeavesVisibleEmptyButResultsLoaded() {
+        val vm = filterVm()
+        vm.setFilterFormat(MediaKind.BOOK) // none of the three rows is a book
+
+        assertEquals(emptyList(), vm.visibleResults.value.map { it.topicId })
+        assertEquals(
+            3,
+            vm.results.value.size,
+            "the loaded results stay loaded behind the filter — the screen derives its B3 " +
+                "all-hidden state from visibleResults being empty while results are not",
+        )
     }
 
     @Test

@@ -1,6 +1,7 @@
 package com.surgemusic.app.ui.search
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -8,9 +9,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ChevronRight
@@ -20,9 +24,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.ImeAction
@@ -39,6 +45,7 @@ import com.surgemusic.app.ui.strings.LocalStrings
 import com.surgemusic.core.model.MediaInfo
 import com.surgemusic.core.model.SearchResultRow
 import com.surgemusic.core.model.SizeParser
+import kotlinx.coroutines.flow.collect
 
 /**
  * Search tab (plan Task 6): query field + results list with "Load more" pagination.
@@ -48,11 +55,18 @@ import com.surgemusic.core.model.SizeParser
  * - Auth-expired errors (`needsLogin`) show a "Log in" button calling [onLogin]; `App` renders
  *     the platform `WebViewLoginScreen` over the tab while the login flow is active.
  * - When no session is saved, a "Log in to rutracker" hero offers login before searching.
+ * - Pagination (B1): only a fresh search swaps the pane for the full-pane spinner/error —
+ *     loading more pages keeps the list composed, showing inline footer progress and an
+ *     explicit Retry on failure; the next page also auto-loads when the list end scrolls
+ *     into view ([AutoLoadMoreThreshold] rows from the bottom).
  * - Pull-to-refresh is not required (plan).
  * - [selectedTopicId] highlights the row currently open in the details pane — the tablet
  *     list-detail layout keeps the list visible beside Details, so the selection must
  *     stay legible (cyan glow border); null (compact/medium overlay mode) highlights nothing.
  */
+/** How many rows from the loaded list's end trigger the automatic next-page load (B1). */
+private val AutoLoadMoreThreshold = 6
+
 @Composable
 fun SearchScreen(
     viewModel: SearchViewModel,
@@ -69,6 +83,7 @@ fun SearchScreen(
     val filterQuality by viewModel.audioQualityFilter.collectAsState()
     val sorted by viewModel.visibleResults.collectAsState()
     val uiState by viewModel.uiState.collectAsState()
+    val loadMoreState by viewModel.loadMoreState.collectAsState()
     val strings = LocalStrings.current
 
     Column(
@@ -115,13 +130,32 @@ fun SearchScreen(
 
         when (val state = uiState) {
             SearchUiState.Idle -> Hint(strings.searchIdleHint)
+            // Full-pane progress/error are for a fresh search only; load-more keeps the list
+            // composed and reports through [loadMoreState] in the inline footer (B1).
             SearchUiState.Loading -> CircularProgressIndicator(Modifier.padding(top = 16.dp))
             is SearchUiState.Error -> ErrorBanner(state, onRetry = viewModel::retry, onLogin = onLogin)
             is SearchUiState.Ready -> {
                 if (results.isEmpty()) {
                     Hint(strings.noResults(query))
+                } else if (sorted.isEmpty()) {
+                    // B3: the filter hides every loaded result — say so (with the visible
+                    // count) and offer a way out instead of a lone "Load more" button.
+                    FilteredOutState(
+                        loadedCount = results.size,
+                        hasMore = state.hasMore,
+                        status = loadMoreState,
+                        onClearFilter = { viewModel.setFilterFormat(null) },
+                        onLoadMore = viewModel::loadMore,
+                        onRetry = viewModel::retry,
+                        onLogin = onLogin,
+                        modifier = Modifier.padding(top = 8.dp),
+                    )
                 } else {
+                    // Kept composed across load-more (uiState stays Ready), so rows and the
+                    // scroll position survive each page.
+                    val listState = rememberLazyListState()
                     LazyColumn(
+                        state = listState,
                         modifier = Modifier
                             .padding(top = 8.dp)
                             .weight(1f)
@@ -135,10 +169,12 @@ fun SearchScreen(
                             )
                         }
                         if (state.hasMore) {
-                            item {
-                                SurgeButton(
-                                    text = strings.loadMore,
-                                    onClick = viewModel::loadMore,
+                            item(key = "load-more-footer") {
+                                LoadMoreFooter(
+                                    status = loadMoreState,
+                                    onLoadMore = viewModel::loadMore,
+                                    onRetry = viewModel::retry,
+                                    onLogin = onLogin,
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(vertical = 8.dp),
@@ -146,6 +182,13 @@ fun SearchScreen(
                             }
                         }
                     }
+                    AutoLoadMoreEffect(
+                        listState = listState,
+                        visibleCount = sorted.size,
+                        hasMore = state.hasMore,
+                        status = loadMoreState,
+                        onLoadMore = viewModel::loadMore,
+                    )
                 }
             }
         }
@@ -271,5 +314,130 @@ private fun ErrorBanner(state: SearchUiState.Error, onRetry: () -> Unit, onLogin
                 modifier = Modifier.padding(start = 8.dp),
             )
         }
+    }
+}
+
+/**
+ * Inline pagination footer (B1): the "Load more" button at rest, a small spinner while the
+ * next page is in flight, or the failure with an explicit Retry — the loaded list itself
+ * never leaves the screen. Auth-expired failures mirror [ErrorBanner]'s "Log in" escape.
+ */
+@Composable
+private fun LoadMoreFooter(
+    status: LoadMoreState,
+    onLoadMore: () -> Unit,
+    onRetry: () -> Unit,
+    onLogin: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val strings = LocalStrings.current
+    when {
+        status.inFlight -> Row(
+            modifier = modifier,
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            CircularProgressIndicator(Modifier.size(20.dp))
+            Text(
+                text = strings.loadingMore,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = 8.dp),
+            )
+        }
+        status.error != null -> Row(
+            modifier = modifier,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Warning,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.error,
+            )
+            Text(
+                text = strings.loadMoreFailed(status.error.message),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 8.dp),
+            )
+            SurgeTextButton(text = strings.actionRetry, onClick = onRetry)
+            if (status.error.needsLogin) {
+                SurgeTextButton(
+                    text = strings.logIn,
+                    onClick = onLogin,
+                    modifier = Modifier.padding(start = 8.dp),
+                )
+            }
+        }
+        else -> SurgeButton(text = strings.loadMore, onClick = onLoadMore, modifier = modifier)
+    }
+}
+
+/**
+ * The format/quality filter hides every loaded result (B3): states that none of the loaded
+ * pages matches and how many of the loaded results are visible (0), then offers to clear
+ * the filter or load more pages — with the same inline progress/retry as the list footer.
+ */
+@Composable
+private fun FilteredOutState(
+    loadedCount: Int,
+    hasMore: Boolean,
+    status: LoadMoreState,
+    onClearFilter: () -> Unit,
+    onLoadMore: () -> Unit,
+    onRetry: () -> Unit,
+    onLogin: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val strings = LocalStrings.current
+    Column(modifier = modifier.fillMaxWidth()) {
+        Text(
+            text = strings.filterHidesAll(loadedCount),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        SurgeButton(
+            text = strings.clearFilter,
+            onClick = onClearFilter,
+            modifier = Modifier.padding(top = 8.dp),
+        )
+        if (hasMore || status.inFlight || status.error != null) {
+            LoadMoreFooter(
+                status = status,
+                onLoadMore = onLoadMore,
+                onRetry = onRetry,
+                onLogin = onLogin,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp),
+            )
+        }
+    }
+}
+
+/**
+ * Auto-loads the next page once the end of the loaded list scrolls into view (B1) — the
+ * footer button stays for short lists and the explicit Retry for failures: the effect
+ * stands down while a page is in flight or after a failure, so retrying stays a user
+ * action. Duplicate triggers are harmless ([SearchViewModel.loadMore] ignores them).
+ */
+@Composable
+private fun AutoLoadMoreEffect(
+    listState: LazyListState,
+    visibleCount: Int,
+    hasMore: Boolean,
+    status: LoadMoreState,
+    onLoadMore: () -> Unit,
+) {
+    LaunchedEffect(listState, visibleCount, hasMore, status) {
+        if (!hasMore || visibleCount == 0 || status.inFlight || status.error != null) return@LaunchedEffect
+        snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
+            .collect { lastVisible ->
+                if (lastVisible >= 0 && lastVisible >= visibleCount - AutoLoadMoreThreshold) {
+                    onLoadMore()
+                }
+            }
     }
 }

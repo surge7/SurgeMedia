@@ -18,13 +18,30 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
-/** Search screen state machine (plan Task 6). */
+/**
+ * Search screen state machine (plan Task 6). [Loading]/[Error] cover the *first* search of a
+ * query only — while more pages load the state stays [Ready] and the outcome travels in
+ * [SearchViewModel.loadMoreState] so the loaded list never leaves the screen (B1).
+ */
 sealed interface SearchUiState {
     data object Idle : SearchUiState
     data object Loading : SearchUiState
     data class Ready(val hasMore: Boolean) : SearchUiState
     data class Error(val message: String, val needsLogin: Boolean) : SearchUiState
 }
+
+/**
+ * Inline "load more" progress, kept beside [SearchUiState.Ready] (B1): while a page is in
+ * flight [inFlight] drives the footer spinner; a failure lands in [error] for the footer's
+ * inline retry instead of replacing the whole list with the error banner.
+ */
+data class LoadMoreState(
+    val inFlight: Boolean = false,
+    val error: LoadMoreError? = null,
+)
+
+/** A failed load-more, mirroring [SearchUiState.Error]'s fields for the inline footer. */
+data class LoadMoreError(val message: String, val needsLogin: Boolean)
 
 /** Client-side sort modes for loaded search results (no server-side `o=`/`s=` params); labels live in the UI. */
 enum class SearchSort { RELEVANCE, SEEDS, SIZE, DATE, TITLE }
@@ -74,7 +91,9 @@ internal fun parseRutrackerDate(text: String): Long? {
  *
  * Pagination: rutracker's `start=` offset grows by the returned row count; a page that
  * comes back empty means there is nothing more (`Ready(hasMore = rows.isNotEmpty())`).
- * `retry()` re-runs the last attempted operation (first search or load-more).
+ * Loading more pages never leaves [SearchUiState.Ready] — [loadMoreState] carries the
+ * inline footer progress/failure instead (B1). `retry()` re-runs the last attempted
+ * operation (first search or load-more).
  */
 class SearchViewModel(
     query: String = "",
@@ -124,6 +143,10 @@ class SearchViewModel(
 
     private val _uiState = MutableStateFlow<SearchUiState>(SearchUiState.Idle)
     val uiState: StateFlow<SearchUiState> = _uiState.asStateFlow()
+
+    /** Load-more progress shown inline in the list footer; reset by a fresh search. */
+    private val _loadMoreState = MutableStateFlow(LoadMoreState())
+    val loadMoreState: StateFlow<LoadMoreState> = _loadMoreState.asStateFlow()
 
     /** Start offset for the next loadMore; grows with each successful page. */
     private var nextStart: Int = 0
@@ -177,6 +200,7 @@ class SearchViewModel(
         // leave the stale query's completion free to overwrite the fresh one's results.
         searchJob?.cancel()
         pending = Pending.SEARCH
+        _loadMoreState.value = LoadMoreState() // a fresh search retires any inline load-more progress/error
         _uiState.value = SearchUiState.Loading
         searchJob = scope.launch {
             searchFn(q, 0).fold(
@@ -200,9 +224,15 @@ class SearchViewModel(
         }
     }
 
+    /**
+     * Fetch the next page without disturbing the loaded list (B1): the UI state stays
+     * [SearchUiState.Ready] — in-flight progress and failures surface through
+     * [loadMoreState] in the list footer, so results and scroll position survive.
+     */
     private fun loadMoreInternal(force: Boolean) {
         val state = _uiState.value
         if (state is SearchUiState.Loading) return
+        if (_loadMoreState.value.inFlight) return
         if (!force) {
             val ready = state as? SearchUiState.Ready ?: return
             if (!ready.hasMore) return
@@ -210,7 +240,7 @@ class SearchViewModel(
         val q = currentSearchQuery
         if (q.isEmpty()) return
         pending = Pending.LOAD_MORE
-        _uiState.value = SearchUiState.Loading
+        _loadMoreState.value = LoadMoreState(inFlight = true)
         searchJob = scope.launch {
             searchFn(q, nextStart).fold(
                 onSuccess = { page ->
@@ -220,17 +250,30 @@ class SearchViewModel(
                     _results.value = _results.value + page.rows.filter { it.topicId !in known }
                     nextStart = page.start + page.rows.size
                     _uiState.value = SearchUiState.Ready(hasMore = page.rows.isNotEmpty())
+                    _loadMoreState.value = LoadMoreState()
                 },
-                onFailure = { e -> _uiState.value = e.toErrorState() },
+                onFailure = { e ->
+                    // Keep the results on screen: record the failure for the inline footer
+                    // instead of swapping the whole list for the error banner.
+                    _loadMoreState.value = LoadMoreState(
+                        inFlight = false,
+                        error = LoadMoreError(
+                            message = e.message ?: "search failed",
+                            needsLogin = e.isAuthError(),
+                        ),
+                    )
+                },
             )
         }
     }
 
     /** Auth-expired sessions (spec §4) surface as a login prompt; everything else is a plain error. */
     private fun Throwable.toErrorState(): SearchUiState.Error {
-        val needsLogin = this is TrackerError && kind == TrackerErrorKind.AUTH
-        return SearchUiState.Error(message = message ?: "search failed", needsLogin = needsLogin)
+        return SearchUiState.Error(message = message ?: "search failed", needsLogin = isAuthError())
     }
+
+    private fun Throwable.isAuthError(): Boolean =
+        this is TrackerError && kind == TrackerErrorKind.AUTH
 
     /** Stable comparators; equal keys fall back to [SearchResultRow.topicId] ascending. */
     private fun comparatorFor(sort: SearchSort): Comparator<SearchResultRow> = when (sort) {

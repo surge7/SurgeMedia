@@ -33,6 +33,12 @@ interface AppStrings {
     val logIn: String
     val loginHeroTitle: String
     val loginHeroBody: String
+    val loadingMore: String
+    fun loadMoreFailed(message: String): String
+    val clearFilter: String
+
+    /** Shown when the filter hides every loaded result: [loaded] is how many rows are held. */
+    fun filterHidesAll(loaded: Int): String
 
     // Sort bar
     val sortByLabel: String
@@ -211,6 +217,11 @@ object EnStrings : AppStrings {
     override val loginHeroTitle = "Log in to rutracker"
     override val loginHeroBody =
         "Searching and downloading need a rutracker session. Log in once in the in-app browser."
+    override val loadingMore = "Loading more…"
+    override fun loadMoreFailed(message: String) = "Could not load more: $message"
+    override val clearFilter = "Clear filter"
+    override fun filterHidesAll(loaded: Int) =
+        "No loaded result matches the filter — 0 of $loaded shown."
 
     override val sortByLabel = "SORT"
     override val sortByRelevance = "Relevance"
@@ -392,6 +403,11 @@ object RuStrings : AppStrings {
     override val loginHeroTitle = "Войти в rutracker"
     override val loginHeroBody =
         "Для поиска и скачивания нужна сессия rutracker. Войдите один раз во встроенном браузере."
+    override val loadingMore = "Загружаем ещё…"
+    override fun loadMoreFailed(message: String) = "Не удалось загрузить ещё: $message"
+    override val clearFilter = "Сбросить фильтр"
+    override fun filterHidesAll(loaded: Int) =
+        "Фильтру не соответствует ни один загруженный результат — показано 0 из $loaded."
 
     override val sortByLabel = "Сортировка"
     override val sortByRelevance = "По релевантности"
