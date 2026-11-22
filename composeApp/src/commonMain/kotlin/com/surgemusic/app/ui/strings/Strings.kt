@@ -575,7 +575,7 @@ object RuStrings : AppStrings {
     override fun resultCountFiltered(visible: Int, loaded: Int) =
         "Показано $visible из $loaded " + ruPlural(loaded, "результата", "результатов", "результатов")
     override fun rowMetaDescription(forum: String, size: String, seeds: Int, leechs: Int, date: String) =
-        "$forum, $size, раздачи: $seeds, личи: $leechs, $date"
+        "$forum, $size, сидов: $seeds, личи: $leechs, $date"
     override val inDownloads = "В загрузках"
     override val alreadyDownloaded = "Скачано"
 
