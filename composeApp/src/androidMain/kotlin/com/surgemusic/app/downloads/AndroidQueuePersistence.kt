@@ -16,27 +16,57 @@ import kotlinx.serialization.json.Json
  * manager as stagingDir).
  *
  * Saves go through a tmp sibling + rename (POSIX rename is atomic) so a crash mid-write
- * can never corrupt the store; a missing or corrupt file loads as empty. Load also
- * prunes dead weight: non-terminal entries whose staging dir vanished are dropped (their
- * torrent cannot resume), while terminal entries ([PersistedDownload.isTerminal]) are
- * exempt — their staging is legitimately deleted after finalize, and they carry the
- * download history. Staging dirs under the staging root that no non-terminal entry
- * references anymore are deleted so they don't accumulate forever.
+ * can never corrupt the store; a missing file loads as empty. A corrupt file never
+ * loads as empty-and-sweep: its bytes are quarantined to `queue.json.corrupt-<epochMillis>`
+ * beside the original (an existing quarantine is never overwritten — another timestamp
+ * is appended) and the orphan sweep is skipped, because with zero decoded entries every
+ * staging dir looks unreferenced and sweeping would delete real partial downloads.
+ *
+ * Load also prunes dead weight: non-terminal entries whose staging dir vanished are
+ * dropped (their torrent cannot resume), while terminal entries
+ * ([PersistedDownload.isTerminal]) are exempt — their staging is legitimately deleted
+ * after finalize, and they carry the download history. Staging dirs under the staging
+ * root that no non-terminal entry references anymore are deleted so they don't
+ * accumulate forever.
  */
-class AndroidQueuePersistence(context: Context) : QueuePersistence {
+class AndroidQueuePersistence(
+    private val queueFile: File,
+    private val stagingRoot: File?,
+) : QueuePersistence {
 
-    private val queueFile: File = File(context.filesDir, FILE)
-    private val stagingRoot: File? = context.getExternalFilesDir(STAGING)
+    /** Context wiring: filesDir store + external staging, exactly what AppContainer hands over. */
+    constructor(context: Context) : this(File(context.filesDir, FILE), context.getExternalFilesDir(STAGING))
 
     override suspend fun load(): List<PersistedDownload> = withContext(Dispatchers.IO) {
         val text = runCatching { queueFile.readText() }.getOrNull()
             ?: return@withContext emptyList() // missing (or unreadable) file → clean start
         val entries = runCatching {
             json.decodeFromString(SERIALIZER, text)
-        }.getOrDefault(emptyList()) // corrupt JSON → clean start
+        }.getOrElse {
+            // corrupt JSON → quarantine the bytes aside and skip the sweep: with zero
+            // decoded entries every staging dir looks unreferenced and sweeping would
+            // delete real partial downloads
+            quarantineCorrupt()
+            return@withContext emptyList()
+        }
         val live = entries.filter { it.isTerminal || File(it.stagingPath).exists() }
         sweepOrphans(live)
         live
+    }
+
+    /**
+     * Renames the corrupt queue file to `queue.json.corrupt-<epochMillis>` beside the
+     * original, appending another timestamp while the name is taken (two corruptions
+     * both survive); best-effort — load has already decided to return empty.
+     */
+    private fun quarantineCorrupt() {
+        runCatching {
+            var target = File(queueFile.parentFile, "$FILE.corrupt-${System.currentTimeMillis()}")
+            while (target.exists()) {
+                target = File(queueFile.parentFile, "${target.name}-${System.currentTimeMillis()}")
+            }
+            queueFile.renameTo(target)
+        }
     }
 
     override suspend fun save(items: List<PersistedDownload>) {

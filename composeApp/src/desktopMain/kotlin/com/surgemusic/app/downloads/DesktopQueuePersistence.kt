@@ -17,13 +17,18 @@ import kotlinx.serialization.json.Json
  *
  * Saves are atomic — write a tmp sibling, then `ATOMIC_MOVE` over the target (plain
  * move fallback where atomic rename is unsupported) — so a crash mid-write can never
- * corrupt the store; a missing or corrupt file loads as empty. Load also prunes dead
- * weight: non-terminal entries whose staging dir vanished are dropped (their torrent
- * cannot resume), while terminal entries ([PersistedDownload.isTerminal]) are exempt —
- * their staging is legitimately deleted after finalize, and they carry the download
- * history. Staging dirs under the staging root that no non-terminal entry references
- * anymore (finished/removed downloads whose save never ran) are deleted so they don't
- * accumulate forever.
+ * corrupt the store; a missing file loads as empty. A corrupt file never loads as
+ * empty-and-sweep: its bytes are quarantined to `queue.json.corrupt-<epochMillis>`
+ * beside the original (an existing quarantine is never overwritten — another timestamp
+ * is appended) and the orphan sweep is skipped, because with zero decoded entries every
+ * staging dir looks unreferenced and sweeping would delete real partial downloads.
+ *
+ * Load also prunes dead weight: non-terminal entries whose staging dir vanished are
+ * dropped (their torrent cannot resume), while terminal entries
+ * ([PersistedDownload.isTerminal]) are exempt — their staging is legitimately deleted
+ * after finalize, and they carry the download history. Staging dirs under the staging
+ * root that no non-terminal entry references anymore (finished/removed downloads whose
+ * save never ran) are deleted so they don't accumulate forever.
  */
 class DesktopQueuePersistence(
     private val homeDir: Path = Path.of(System.getProperty("user.home")),
@@ -37,10 +42,31 @@ class DesktopQueuePersistence(
             ?: return@withContext emptyList() // missing (or unreadable) file → clean start
         val entries = runCatching {
             json.decodeFromString(SERIALIZER, text)
-        }.getOrDefault(emptyList()) // corrupt JSON → clean start
+        }.getOrElse {
+            // corrupt JSON → quarantine the bytes aside and skip the sweep: with zero
+            // decoded entries every staging dir looks unreferenced and sweeping would
+            // delete real partial downloads
+            quarantineCorrupt()
+            return@withContext emptyList()
+        }
         val live = entries.filter { it.isTerminal || Files.exists(Path.of(it.stagingPath)) }
         sweepOrphans(live)
         live
+    }
+
+    /**
+     * Renames the corrupt queue file to `queue.json.corrupt-<epochMillis>` beside the
+     * original, appending another timestamp while the name is taken (two corruptions
+     * both survive); best-effort — load has already decided to return empty.
+     */
+    private fun quarantineCorrupt() {
+        runCatching {
+            var target = queueFile.resolveSibling("$FILE.corrupt-${System.currentTimeMillis()}")
+            while (Files.exists(target)) {
+                target = queueFile.resolveSibling("${target.fileName}-${System.currentTimeMillis()}")
+            }
+            Files.move(queueFile, target)
+        }
     }
 
     override suspend fun save(items: List<PersistedDownload>) {
