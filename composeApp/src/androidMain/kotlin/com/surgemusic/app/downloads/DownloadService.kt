@@ -12,6 +12,7 @@ import com.surgemusic.app.AppContainer
 import com.surgemusic.app.R
 import com.surgemusic.core.downloads.DownloadItem
 import com.surgemusic.core.downloads.DownloadState
+import com.surgemusic.core.downloads.DownloadStates
 import com.surgemusic.core.model.SizeParser
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -20,16 +21,20 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
 /**
  * Foreground service keeping active downloads alive (plan Task 7).
  *
  * [onStartCommand] calls `startForeground` FIRST (the 5-second rule) — before anything that
- * could fail — then the service observes `AppContainer.downloadManager.items` and mirrors it
- * into one ongoing notification (title, "N active · speed/s · M queued", indeterminate
- * progress, single "Pause all" action routed back to this service as [ACTION_PAUSE_ALL]).
- * It stops itself (with `stopForeground`) once nothing is QUEUED/DOWNLOADING/FINALIZING/PAUSED.
+ * could fail — then the service observes `AppContainer.downloadManager.items` (combined with
+ * `restoreCompleted`) and mirrors it into one ongoing notification (title, "N active ·
+ * speed/s · M queued", indeterminate progress, single "Pause all" action routed back to this
+ * service as [ACTION_PAUSE_ALL]). Until the manager's queue restore has applied
+ * ([DownloadManager.restoreCompleted] — `items` still starts empty on a START_STICKY
+ * restart) the placeholder notification stays; once restored, it stops itself (with
+ * `stopForeground`) when nothing is in a [DownloadStates.FGS] state.
  *
  * dataSync quota (Android 15: 6h per 24h window, see [DataSyncQuota]): the service feeds
  * its wall time to `AppContainer.dataSyncQuota` ([DataSyncQuota.onServiceStarted] in
@@ -120,13 +125,23 @@ class DownloadService : Service() {
     private fun observeItems() {
         if (observer?.isActive == true) return // onStartCommand can fire repeatedly; one collector
         observer = scope.launch {
-            AppContainer.downloadManager.items.collect { items ->
-                if (items.none { it.state in ACTIVE_STATES }) {
-                    stopForeground(STOP_FOREGROUND_REMOVE)
-                    stopSelf()
-                } else {
-                    getSystemService(NotificationManager::class.java)
-                        ?.notify(NOTIFICATION_ID, buildNotification(items))
+            combine(
+                AppContainer.downloadManager.items,
+                AppContainer.downloadManager.restoreCompleted,
+            ) { items, restored -> items to restored }.collect { (items, restored) ->
+                when {
+                    // restore still in flight: `items` is not the real queue yet — keep
+                    // the placeholder notification startForeground already posted
+                    !restored -> Unit
+
+                    DownloadStates.needsService(items) ->
+                        getSystemService(NotificationManager::class.java)
+                            ?.notify(NOTIFICATION_ID, buildNotification(items))
+
+                    else -> {
+                        stopForeground(STOP_FOREGROUND_REMOVE)
+                        stopSelf()
+                    }
                 }
             }
         }
@@ -210,11 +225,5 @@ class DownloadService : Service() {
         const val QUOTA_NOTIFICATION_ID = 2
         const val QUOTA_CHECK_INTERVAL_MS = 60_000L
         const val ACTION_PAUSE_ALL = "com.surgemusic.app.downloads.PAUSE_ALL"
-        val ACTIVE_STATES = setOf(
-            DownloadState.QUEUED,
-            DownloadState.DOWNLOADING,
-            DownloadState.FINALIZING,
-            DownloadState.PAUSED,
-        )
     }
 }

@@ -907,6 +907,70 @@ class DownloadManagerTest {
         assertTrue(saved.state != "DONE", "no longer persisted as terminal history: ${saved.state}")
     }
 
+    // ── Restore vs service-stop ordering (restoreCompleted gates the FGS observer) ───
+
+    /**
+     * restoreCompleted flips only AFTER the restore coroutine has applied items: the
+     * service (START_STICKY restart) must not read the empty `items` emission and stop
+     * itself while the persisted queue is still being restored.
+     */
+    @Test
+    fun restoreCompletedFlipsOnlyAfterRestoreApplies(): Unit = runBlocking {
+        val engine = FakeEngine()
+        val gate = CompletableDeferred<Unit>()
+        val store = GatedQueuePersistence(
+            gate,
+            listOf(
+                PersistedDownload("t-1", 6918211L, "A", "Rock", Base64.encode(torrent), "/staging/t-1", listOf(0)),
+            ),
+        )
+        val manager = DownloadManager(engine, MutableStateFlow(3), store) { _, _ -> Result.success("ok") }
+        engine.awaitSubscribed()
+        try {
+            // gate closed → restore has not applied yet; the flag must not claim done
+            delay(150)
+            assertFalse(manager.restoreCompleted.value, "restore still gated — flag must stay false")
+
+            gate.complete(Unit)
+            awaitItem(manager, "t-1") { it.state == DownloadState.DOWNLOADING }
+            assertTrue(manager.restoreCompleted.value, "flag flips only after the restore applied")
+            assertTrue(
+                manager.items.value.any { it.request.id == "t-1" },
+                "the item must be in items when the flag is read",
+            )
+        } finally {
+            manager.close()
+        }
+    }
+
+    @Test
+    fun restoreCompletedTrueWhenRestoreFindsNothing(): Unit = runBlocking {
+        val engine = FakeEngine()
+        val manager = DownloadManager(engine, MutableStateFlow(3), FakeQueuePersistence()) { _, _ ->
+            Result.success("ok")
+        }
+        engine.awaitSubscribed()
+        try {
+            delay(150) // early-return path (empty store) must still flip the flag
+            assertTrue(manager.restoreCompleted.value)
+        } finally {
+            manager.close()
+        }
+    }
+
+    @Test
+    fun restoreCompletedTrueWithoutPersistence(): Unit = runBlocking {
+        val engine = FakeEngine()
+        val manager = DownloadManager(engine, MutableStateFlow(3)) { _, _ -> Result.success("ok") }
+        engine.awaitSubscribed()
+        try {
+            delay(100) // let init run — no persistence means true right after construction
+            assertTrue(manager.restoreCompleted.value)
+        } finally {
+            manager.close()
+        }
+    }
+
     @Test
     fun persistedHistoryCapsAtNewestHundredTerminalItems() = runBlocking {
         val engine = FakeEngine()
@@ -953,6 +1017,19 @@ private class FakeQueuePersistence(
     override suspend fun save(items: List<PersistedDownload>) {
         saves.value += listOf(items)
     }
+}
+
+/** Load blocks on [gate] — scripts the async restore race for the ordering tests. */
+private class GatedQueuePersistence(
+    private val gate: CompletableDeferred<Unit>,
+    private val loaded: List<PersistedDownload> = emptyList(),
+) : QueuePersistence {
+    override suspend fun load(): List<PersistedDownload> {
+        gate.await()
+        return loaded
+    }
+
+    override suspend fun save(items: List<PersistedDownload>) {}
 }
 
 private fun List<PersistedDownload>.containsPersisted(id: String): Boolean = any { it.id == id }

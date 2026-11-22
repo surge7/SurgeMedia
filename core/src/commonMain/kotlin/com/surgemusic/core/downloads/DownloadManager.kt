@@ -75,6 +75,19 @@ class DownloadManager(
     private val _items = MutableStateFlow<List<DownloadItem>>(emptyList())
     val items: StateFlow<List<DownloadItem>> = _items.asStateFlow()
 
+    /**
+     * False until the async queue restore has applied its items (or found nothing to
+     * apply) and run the pump. `items` starts empty and is filled only inside the init
+     * restore coroutine, so the foreground service's observer waits for this flag before
+     * deciding to stop itself — without it a START_STICKY restart would read the
+     * pre-restore empty emission, stop the service, and leave the restored downloads
+     * running with no FGS.
+     */
+    private val _restoreCompleted = MutableStateFlow(false)
+
+    /** See [_restoreCompleted] — the service's stop gate (false while restoring). */
+    val restoreCompleted: StateFlow<Boolean> = _restoreCompleted.asStateFlow()
+
     private data class StagedStart(
         val torrentBytes: ByteArray,
         val stagingDir: String,
@@ -141,6 +154,10 @@ class DownloadManager(
                 }
             }
         }
+        if (persistence == null) {
+            // nothing to restore — the stop gate opens synchronously
+            _restoreCompleted.value = true
+        }
         persistence?.let { store ->
             scope.launch {
                 val entries = runCatching { store.load() }.getOrDefault(emptyList())
@@ -181,7 +198,11 @@ class DownloadManager(
                         )
                     }
                 }
-                if (requests.isEmpty() && terminalRestored.isEmpty()) return@launch
+                if (requests.isEmpty() && terminalRestored.isEmpty()) {
+                    // restore found nothing — still complete (the service's stop gate)
+                    _restoreCompleted.value = true
+                    return@launch
+                }
                 // staged first (same invariant as addFiles' DONE-restart): a pump racing
                 // the item insert must never see a QUEUED item without its staged start.
                 staged.update { it + stagedRestored }
@@ -202,6 +223,9 @@ class DownloadManager(
                 // oldest→newest), only for ids that actually entered the list
                 terminalOrder.update { it + addedTerminalIds }
                 pump()
+                // the restore is applied and the queue pumped — the service may now
+                // trust `items` (the stop gate opens only here, never before)
+                _restoreCompleted.value = true
             }
         }
     }
