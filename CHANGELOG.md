@@ -2,6 +2,43 @@
 
 ## Unreleased
 
+- **A corrupt queue file no longer wipes partial downloads**: a truncated or otherwise
+  unreadable `queue.json` (crash, full disk, version change) used to load as an empty
+  queue and then sweep every staging directory as "orphaned" — deleting gigabytes of
+  download progress. The corrupt file is now kept aside as `queue.json.corrupt-<timestamp>`
+  and nothing under staging is touched when the store cannot be read.
+- **Downloads can no longer get stuck at 100% forever**: the engine's completion/failure
+  events were sent best-effort and could be silently dropped when the event buffer filled,
+  leaving an item "downloading" with its slot held permanently. Terminal events are now
+  delivered reliably even to a stalled listener.
+- **One glitch no longer stops the whole download queue**: an exception in the event
+  handler used to kill the queue's event processing for every item, and a finalize that
+  threw (file-move code) crashed the app on Android while the item stayed stuck
+  "finalizing". Failures are now contained per event: the item fails, the queue survives.
+- **Background downloads keep their protection after a restart**: on Android the
+  foreground service could stop itself while the saved queue was still being restored,
+  leaving restored downloads running unprotected (and un-notified). The service now waits
+  for the restore to finish before deciding.
+- **No more notification churn**: the Android notification was rebuilt and reposted every
+  progress tick (≈1/s per torrent); it now redraws only when its content actually changes,
+  and an app open with an idle queue no longer flashes a start/stop service cycle.
+- **The Wi-Fi gate and language watch survive a hung probe**: the desktop poll loops read
+  subprocess output in a way that could block forever on one hung child, silently killing
+  Wi-Fi-only enforcement or live language switching for the rest of the session; the
+  timeout now bounds the whole call. (Probe cost measured for the record: ~27 ms per
+  15 s cycle — activity-based probing deliberately not added.)
+- **The tracker passkey never reaches logs**: announce URLs were printed with their query
+  strings (the passkey lives there) and raw engine alerts went to stdout, which packaged
+  desktop builds discard. Log lines are query-redacted, and a small logging seam now
+  writes to `~/.surgemusic/logs/surgemusic.log` on desktop (logcat on Android) — send that
+  file when reporting a problem.
+- **Login honors the mirror setting on Android** too: the in-app login page was
+  hard-coded to rutracker.org while search used the configured mirror; both now follow the
+  same setting, so the session matches the host search actually queries.
+- **Flaky connections no longer hard-fail a search or torrent fetch**: the tracker client
+  now bounds connect/socket time and retries the idempotent fetches twice with backoff on
+  I/O errors — auth/captcha answers are still never retried.
+
 ## 0.5.0 (2026-11-21)
 
 - **"Open folder" on Downloaded cards**: every release card gains a button next to Delete
