@@ -54,11 +54,16 @@ data class DownloadItem(
  *   takes effect without rebuilding the manager (the stores keep the 1–5 clamp; the
  *   pump clamps again at read as a belt-and-braces).
  * @param persistence optional queue store; null keeps the manager purely in-memory.
+ * @param logError sink for contained per-event / finalize failures (see the init
+ *   collector and the Completed continuation); the no-op default keeps the manager
+ *   silent — the platform sink wires in later with the logging-seam task. Kept before
+ *   [finalize] so that one stays the trailing-lambda parameter.
  */
 class DownloadManager(
     private val engine: TorrentEngine,
     private val maxConcurrent: StateFlow<Int> = MutableStateFlow(DEFAULT_MAX_CONCURRENT),
     private val persistence: QueuePersistence? = null,
+    private val logError: (String, Throwable) -> Unit = { _, _ -> },
     private val finalize: suspend (item: DownloadItem, stagingDir: String) -> Result<String>,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -126,7 +131,15 @@ class DownloadManager(
 
     init {
         scope.launch {
-            engine.events.collect { onEngineEvent(it) }
+            // Per-event isolation: one throwing handler costs a log line, not the
+            // collector — without the wrap a single bad event would stall progress and
+            // completion handling for every item (an upstream flow throw still kills
+            // the collector; the engine's SharedFlow does not throw in emission).
+            engine.events.collect { event ->
+                runCatching { onEngineEvent(event) }.onFailure { t ->
+                    logError("download event handling failed for one event", t)
+                }
+            }
         }
         persistence?.let { store ->
             scope.launch {
@@ -621,7 +634,19 @@ class DownloadManager(
                         val snapshot =
                             _items.value.firstOrNull { it.request.id == id } ?: return@launch
                         val stagingDir = staged.value[id]?.stagingDir ?: ""
-                        val result = finalize(snapshot, stagingDir)
+                        // A finalize that THROWS (the lambda is platform MediaStore /
+                        // file-move code) must not escape into this fire-and-forget
+                        // coroutine — with the SupervisorJob scope and no handler that
+                        // would crash the process and leave the item stuck FINALIZING
+                        // holding its concurrency slot. It is contained the same way as
+                        // a finalize returning failure: the failure branch below runs
+                        // the identical FINALIZING→FAILED terminal handling.
+                        val result = try {
+                            finalize(snapshot, stagingDir)
+                        } catch (t: Throwable) {
+                            logError("finalize threw for $id", t)
+                            Result.failure(t)
+                        }
                         when {
                             result.isSuccess -> {
                                 // Capture the generation while the item is FINALIZING: no

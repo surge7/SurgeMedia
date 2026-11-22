@@ -21,6 +21,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class DownloadManagerTest {
@@ -210,6 +211,39 @@ class DownloadManagerTest {
         val item = awaitItem(manager, "t-1") { it.state == DownloadState.FAILED }
         assertEquals("mediastore insert failed", item.error)
         assertNull(item.outputNote)
+    }
+
+    @Test
+    fun finalizeThrowFailsTheItemAndQueueSurvives(): Unit = runBlocking {
+        val engine = FakeEngine()
+        val boom = RuntimeException("boom")
+        val loggedErrors = MutableStateFlow<List<Pair<String, Throwable>>>(emptyList())
+        val manager = DownloadManager(
+            engine,
+            MutableStateFlow(3),
+            finalize = { _, _ -> throw boom },
+            logError = { message, t -> loggedErrors.update { it + (message to t) } },
+        )
+        engine.awaitSubscribed()
+        manager.enqueue(request("t-1"), torrent, "/staging/t-1")
+        awaitItem(manager, "t-1") { it.state == DownloadState.DOWNLOADING }
+
+        assertTrue(engine.events.tryEmit(EngineEvent.Completed("t-1")))
+
+        // a finalize that THROWS must be contained like one returning failure:
+        // FINALIZING → FAILED with the exception's message, not a stuck FINALIZING item
+        // holding its slot (and not an uncaught exception crashing the process)
+        val failed = awaitItem(manager, "t-1") { it.state == DownloadState.FAILED }
+        assertEquals("boom", failed.error)
+        assertNull(failed.outputNote)
+        withTimeout(5_000) { while (loggedErrors.value.isEmpty()) delay(10) }
+        val (message, thrown) = loggedErrors.value.single()
+        assertSame(boom, thrown, "logError must record the thrown throwable")
+        assertTrue(message.contains("t-1"), "log message should identify the item: $message")
+
+        // the collector and queue stay alive: the next item still reaches the engine
+        manager.enqueue(request("t-2"), torrent, "/staging/t-2")
+        awaitItem(manager, "t-2") { it.state == DownloadState.DOWNLOADING }
     }
 
     @Test
