@@ -54,6 +54,11 @@ class DownloadService : Service() {
     private var observer: Job? = null
     private var quotaWatch: Job? = null
 
+    // Content text of the last posted notification (startForeground placeholder included).
+    // `items` ticks roughly once a second per active torrent but the text ("N active ·
+    // speed · M queued") only changes when counts/speed do — equal text skips notify.
+    @Volatile private var lastNotificationText: String? = null
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
@@ -76,7 +81,10 @@ class DownloadService : Service() {
         // the real list would synchronously boot the torrent engine on Main (see scope).
         // The observer below replaces it with live numbers within one emission.
         // 3-arg overload (API 29+) pins the manifest-declared `dataSync` type explicitly
-        // (required shape on targetSdk 34+).
+        // (required shape on targetSdk 34+). The placeholder is itself a posted text —
+        // record it, or a repeated onStartCommand (PAUSE_ALL) could leave the stale
+        // "0 active" placeholder pinned while the observer only sees unchanged text.
+        lastNotificationText = notificationText(emptyList())
         startForeground(
             NOTIFICATION_ID,
             buildNotification(emptyList()),
@@ -134,9 +142,16 @@ class DownloadService : Service() {
                     // the placeholder notification startForeground already posted
                     !restored -> Unit
 
-                    DownloadStates.needsService(items) ->
-                        getSystemService(NotificationManager::class.java)
-                            ?.notify(NOTIFICATION_ID, buildNotification(items))
+                    DownloadStates.needsService(items) -> {
+                        // First post (null) always goes through; stalled ticks repeat the
+                        // same text — redraw only when it actually changed.
+                        val text = notificationText(items)
+                        if (text != lastNotificationText) {
+                            lastNotificationText = text
+                            getSystemService(NotificationManager::class.java)
+                                ?.notify(NOTIFICATION_ID, buildNotification(items))
+                        }
+                    }
 
                     else -> {
                         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -190,9 +205,10 @@ class DownloadService : Service() {
             .setOnlyAlertOnce(true)
             .build()
 
-    private fun buildNotification(items: List<DownloadItem>): Notification {
+    /** The "N active · speed/s · M queued" line: notification contentText and dedup key. */
+    private fun notificationText(items: List<DownloadItem>): String {
         val downloading = items.filter { it.state == DownloadState.DOWNLOADING }
-        val text = listOf(
+        return listOf(
             getString(R.string.notification_active_count, downloading.size),
             getString(
                 R.string.notification_speed_per_second,
@@ -200,6 +216,10 @@ class DownloadService : Service() {
             ),
             getString(R.string.notification_queued_count, items.count { it.state == DownloadState.QUEUED }),
         ).joinToString(" · ")
+    }
+
+    private fun buildNotification(items: List<DownloadItem>): Notification {
+        val text = notificationText(items)
         val pauseAllIntent = PendingIntent.getService(
             this,
             0,
