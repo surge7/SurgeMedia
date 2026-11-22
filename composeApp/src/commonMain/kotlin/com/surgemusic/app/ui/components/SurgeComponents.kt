@@ -55,6 +55,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import com.surgemusic.app.ui.strings.LocalStrings
+import com.surgemusic.app.ui.theme.surgeControlBorder
 
 /**
  * Surge design system primitives. Every color is read from [MaterialTheme.colorScheme] —
@@ -206,7 +207,9 @@ fun SurgeTextField(
         shape = MaterialTheme.shapes.small,
         colors = OutlinedTextFieldDefaults.colors(
             focusedBorderColor = colorScheme.primary,
-            unfocusedBorderColor = colorScheme.outline,
+            // The rest border is the field's sole visible boundary — strong control token,
+            // not the faint decorative outline.
+            unfocusedBorderColor = colorScheme.surgeControlBorder,
             focusedLabelColor = colorScheme.primary,
             unfocusedLabelColor = colorScheme.onSurfaceVariant,
             focusedPlaceholderColor = colorScheme.onSurfaceVariant,

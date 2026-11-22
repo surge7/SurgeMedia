@@ -51,6 +51,7 @@ import com.surgemusic.app.ui.components.SurgeTextButton
 import com.surgemusic.app.ui.components.ScanlineDivider
 import com.surgemusic.app.ui.strings.AppStrings
 import com.surgemusic.app.ui.strings.LocalStrings
+import com.surgemusic.app.ui.theme.surgeControlBorder
 import com.surgemusic.core.Version
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -651,7 +652,8 @@ private fun NetworkPanel(
                     checkedTrackColor = MaterialTheme.colorScheme.primary,
                     checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
                     uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant,
-                    uncheckedBorderColor = MaterialTheme.colorScheme.outline,
+                    // Off state is boundary-only — strong control token, not the faint outline.
+                    uncheckedBorderColor = MaterialTheme.colorScheme.surgeControlBorder,
                     uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
                 ),
             )
@@ -678,7 +680,9 @@ private fun NetworkPanel(
             steps = 3, // discrete stops at 1, 2, 3, 4, 5
             colors = SliderDefaults.colors(
                 activeTrackColor = MaterialTheme.colorScheme.primary,
-                inactiveTrackColor = MaterialTheme.colorScheme.outline,
+                // The unfilled track is part of the slider's visible boundary — strong
+                // control token, not the faint outline.
+                inactiveTrackColor = MaterialTheme.colorScheme.surgeControlBorder,
                 thumbColor = MaterialTheme.colorScheme.primary,
             ),
         )

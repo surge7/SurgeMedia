@@ -33,6 +33,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.surgemusic.app.ui.components.SurgeTextButton
 import com.surgemusic.app.ui.strings.LocalStrings
+import com.surgemusic.app.ui.theme.surgeControlBorder
 import com.surgemusic.core.downloads.TorrentNode
 import com.surgemusic.core.downloads.allFolderPaths
 import com.surgemusic.core.downloads.buildTorrentTree
@@ -324,5 +325,6 @@ private fun LeafRowView(
 private fun checkboxColors() = CheckboxDefaults.colors(
     checkedColor = MaterialTheme.colorScheme.primary,
     checkmarkColor = MaterialTheme.colorScheme.onPrimary,
-    uncheckedColor = MaterialTheme.colorScheme.outline,
+    // An unchecked box is outline-only, so the boundary uses the strong control token.
+    uncheckedColor = MaterialTheme.colorScheme.surgeControlBorder,
 )

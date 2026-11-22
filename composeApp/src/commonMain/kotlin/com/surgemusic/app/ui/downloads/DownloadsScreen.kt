@@ -44,6 +44,7 @@ import com.surgemusic.app.ui.components.MediaFormatChips
 import com.surgemusic.app.ui.components.SurgeResultBanner
 import com.surgemusic.app.ui.strings.AppStrings
 import com.surgemusic.app.ui.strings.LocalStrings
+import com.surgemusic.app.ui.theme.surgeControlBorder
 import com.surgemusic.core.downloads.DownloadItem
 import com.surgemusic.core.downloads.DownloadManager
 import com.surgemusic.core.downloads.DownloadState
@@ -336,7 +337,8 @@ private fun DownloadCard(
             progress = { progressFraction(item) },
             modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
             color = MaterialTheme.colorScheme.primary,
-            trackColor = MaterialTheme.colorScheme.outline,
+            // The track is the control's boundary — strong control token, not the faint outline.
+            trackColor = MaterialTheme.colorScheme.surgeControlBorder,
         )
 
         Row(
