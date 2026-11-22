@@ -9,6 +9,7 @@ import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import androidx.compose.runtime.LaunchedEffect
 import com.surgemusic.app.ui.login.DesktopLoginScreen
+import com.surgemusic.core.diag.SurgeLog
 import kotlinx.coroutines.delay
 import java.nio.channels.FileChannel
 import java.nio.channels.FileLock
@@ -36,7 +37,10 @@ import java.time.Instant
  *
  * Startup hardening: a second launch exits early (process-lifetime FileLock on
  * `~/.surgemusic/app.lock`, see [acquireSingleInstanceLock]) and uncaught exceptions on
- * any thread are appended to `~/.surgemusic/crash.log` (see [installCrashLog]).
+ * any thread are appended to `~/.surgemusic/crash.log` (see [installCrashLog]). Log output
+ * (the [SurgeLog] seam) is appended to `~/.surgemusic/logs/surgemusic.log`
+ * (see [installLogSink]) — a packaged desktop build discards stdout, so the file sink is
+ * the only place diagnosable lines survive.
  */
 fun main() {
     // One instance at a time, before any window/AWT exists. A second launch prints a
@@ -46,6 +50,9 @@ fun main() {
 
     // Crash log first, so even a startup crash leaves a timestamped trace on disk.
     installCrashLog()
+
+    // The logging seam's file sink, before anything logs (the gate/engine start below).
+    installLogSink()
 
     // OS-language watch: polls every 10s so AppLanguage.SYSTEM follows an OS-language
     // change live (Locale.setDefault + a tick bump → the shell re-resolves its strings)
@@ -197,5 +204,35 @@ private fun installCrashLog() {
     }
 }
 
+/**
+ * The [SurgeLog] sink for desktop: appends one timestamped line per entry to
+ * `~/.surgemusic/logs/surgemusic.log` (a packaged build discards stdout — without this
+ * file nothing diagnosable survives). Size cap instead of a rotation policy: once the
+ * file exceeds [LOG_CAP_BYTES] it is deleted and recreated on the next append ("simple is
+ * fine"). The write is best-effort — a logging failure must never take a feature down —
+ * and per-call open/append/close keeps concurrent loggers (engine session thread, gate
+ * scope) safe without extra locking.
+ */
+private fun installLogSink() {
+    val logFile = Path.of(System.getProperty("user.home"), APP_STATE_DIR, "logs", "surgemusic.log")
+    SurgeLog.sink = { level, tag, message ->
+        runCatching {
+            Files.createDirectories(logFile.parent)
+            if (Files.exists(logFile) && Files.size(logFile) > LOG_CAP_BYTES) {
+                Files.delete(logFile)
+            }
+            Files.writeString(
+                logFile,
+                "${Instant.now()} [$level] $tag: $message" + System.lineSeparator(),
+                StandardOpenOption.CREATE,
+                StandardOpenOption.APPEND,
+            )
+        }
+    }
+}
+
 /** State directory under the user home (the session/settings stores live here too). */
 private const val APP_STATE_DIR = ".surgemusic"
+
+/** Log-file size cap (~1 MB) — the file is deleted + recreated once it exceeds this. */
+private const val LOG_CAP_BYTES = 1_000_000L

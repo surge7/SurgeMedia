@@ -27,6 +27,7 @@ import com.surgemusic.core.downloads.DownloadManager
 import com.surgemusic.core.downloads.DownloadState
 import com.surgemusic.core.downloads.DownloadStates
 import com.surgemusic.core.downloads.PreparedTorrent
+import com.surgemusic.core.diag.SurgeLog
 import com.surgemusic.core.engine.TorrentEngine
 import com.surgemusic.core.engine.jvm.JLibTorrentEngine
 import com.surgemusic.core.model.SearchQuery
@@ -126,6 +127,7 @@ actual object AppContainer {
             engine = engine,
             maxConcurrent = settings.concurrentDownloads,
             persistence = AndroidQueuePersistence(appContext),
+            logError = { msg, t -> SurgeLog.error("downloads", "$msg: ${t.message ?: t::class.simpleName}") },
             finalize = { item, staging -> MediaStoreFinalizer(appContext, settings).finalize(item, staging) },
         )
     }

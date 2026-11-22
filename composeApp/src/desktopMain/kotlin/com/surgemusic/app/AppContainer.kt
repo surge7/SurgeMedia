@@ -21,6 +21,7 @@ import com.surgemusic.app.ui.settings.SettingsViewModel
 import com.surgemusic.core.downloads.DownloadManager
 import com.surgemusic.core.downloads.DownloadState
 import com.surgemusic.core.downloads.PreparedTorrent
+import com.surgemusic.core.diag.SurgeLog
 import com.surgemusic.core.engine.TorrentEngine
 import com.surgemusic.core.engine.jvm.JLibTorrentEngine
 import com.surgemusic.core.model.SearchQuery
@@ -117,7 +118,7 @@ actual object AppContainer {
                         if (ids.isEmpty()) return@collect
                         synchronized(gateLock) { gateAutoPaused += ids }
                         downloadManager.pauseAll()
-                        println("SurgeGate: paused ${ids.size} item(s) on a metered-only connection")
+                        SurgeLog.info("gate", "paused ${ids.size} item(s) on a metered-only connection")
                     }
                 }
             }
@@ -137,7 +138,7 @@ actual object AppContainer {
         if (ids.isEmpty()) return
         synchronized(gateLock) { gateAutoPaused.clear() }
         ids.forEach { downloadManager.resume(it) }
-        println("SurgeGate: resumed ${ids.size} item(s)")
+        SurgeLog.info("gate", "resumed ${ids.size} item(s)")
     }
 
     /** Gate collector scope — Dispatchers.IO (daemon threads) so no exit path is blocked. */
@@ -177,6 +178,7 @@ actual object AppContainer {
             engine = engine,
             maxConcurrent = settings.concurrentDownloads,
             persistence = DesktopQueuePersistence(),
+            logError = { msg, t -> SurgeLog.error("downloads", "$msg: ${t.message ?: t::class.simpleName}") },
             finalize = { item, staging -> DesktopFinalizer(settings).finalize(item, staging) },
         )
     }

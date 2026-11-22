@@ -14,6 +14,9 @@ import com.frostwire.jlibtorrent.swig.byte_vector
 import com.frostwire.jlibtorrent.swig.error_code
 import com.frostwire.jlibtorrent.swig.libtorrent
 import com.frostwire.jlibtorrent.swig.tcp_endpoint
+import com.surgemusic.core.diag.SurgeLog
+import com.surgemusic.core.diag.redactUrlQuery
+import com.surgemusic.core.diag.redactUrls
 import com.surgemusic.core.engine.EngineEvent
 import com.surgemusic.core.engine.TorrentEngine
 import com.surgemusic.core.engine.TorrentFileInfo
@@ -118,7 +121,9 @@ class JLibTorrentEngine(
         }
         // Observability: libtorrent failure alerts (web-seed/tracker/peer/file errors)
         // previously vanished silently — a torrent stuck at 0% had no diagnosable trace.
-        // stdout lands in logcat under System.out for both Android and desktop runs.
+        // Via the SurgeLog seam (file on desktop, logcat on Android). The message is
+        // redacted first: tracker alerts embed announce URLs verbatim, and their query
+        // strings carry the user's passkey — no query may reach a log line.
         session.addListener(object : AlertListener {
             override fun types(): IntArray = intArrayOf(
                 AlertType.TORRENT_ERROR.swig(),
@@ -134,7 +139,7 @@ class JLibTorrentEngine(
             )
 
             override fun alert(alert: Alert<*>) {
-                println("JLibTorrentEngine alert: ${alert.message()}")
+                SurgeLog.warn("engine", redactUrls(alert.message()))
             }
         })
         scope.launch {
@@ -239,7 +244,8 @@ class JLibTorrentEngine(
                         started = started,
                     )
                     if (peers != null) {
-                        println("JLibTorrentEngine tracker-shim: $url → ${peers.size} peer(s)")
+                        // Announce URLs carry the passkey in their query — log sans query.
+                        SurgeLog.info("engine", "${redactUrlQuery(url)} → ${peers.size} peer(s)")
                         peers.forEach { (ip, port) -> addPeer(handle, ip, port) }
                     }
                 }
