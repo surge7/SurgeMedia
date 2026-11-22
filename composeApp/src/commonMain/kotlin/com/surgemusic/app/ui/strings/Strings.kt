@@ -215,6 +215,9 @@ interface AppStrings {
     // Accessibility (icon content descriptions)
     val back: String
     val close: String
+
+    /** State description on the tap-to-dismiss result banner: what activating it does. */
+    val bannerDismissHint: String
 }
 
 /** English strings — the historical app text, verbatim. */
@@ -408,6 +411,7 @@ object EnStrings : AppStrings {
 
     override val back = "Back"
     override val close = "Close"
+    override val bannerDismissHint = "Double-tap to dismiss"
 }
 
 /**
@@ -607,6 +611,7 @@ object RuStrings : AppStrings {
 
     override val back = "Назад"
     override val close = "Закрыть"
+    override val bannerDismissHint = "Двойное нажатие — скрыть"
 }
 
 /** Russian plural form: один/два-четыре/пять-и-дальше, with 11–14 always «many». */

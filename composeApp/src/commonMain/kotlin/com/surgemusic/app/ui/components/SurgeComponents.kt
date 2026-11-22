@@ -5,6 +5,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -50,8 +52,15 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import com.surgemusic.app.ui.strings.LocalStrings
@@ -64,6 +73,10 @@ import com.surgemusic.app.ui.theme.surgeControlBorder
 
 /** Default corner radius for glow/panel primitives — mirrors `MaterialTheme.shapes.medium`. */
 private val MediumRound = RoundedCornerShape(10.dp)
+
+/** Hover/press wash alphas over a primitive's accent — the resting primary wash is 12%. */
+private const val HoverWashAlpha = 0.12f
+private const val PressedWashAlpha = 0.20f
 
 /** Soft outline glow: three concentric [Stroke] passes fading outward from [shape]'s edge. */
 fun Modifier.surgeGlow(
@@ -83,6 +96,40 @@ fun Modifier.surgeGlow(
         )
     }
 }
+
+/**
+ * Hover/press feedback for the Surge primitives: a wash of [color] filling [shape] behind
+ * the content — nothing at rest, brighter on hover, brightest while pressed. Pass the
+ * primitive's own accent as [color] so the states stay inside the visual language.
+ */
+fun Modifier.surgeStateWash(
+    hovered: Boolean,
+    pressed: Boolean,
+    color: Color,
+    shape: Shape,
+): Modifier = drawBehind {
+    val alpha = when {
+        pressed -> PressedWashAlpha
+        hovered -> HoverWashAlpha
+        else -> 0f
+    }
+    if (alpha > 0f) {
+        drawOutline(shape.createOutline(size, layoutDirection, this), color.copy(alpha = alpha))
+    }
+}
+
+/**
+ * Keyboard focus ring: a [width] stroke in [color] just inside the bounds, so clipping
+ * never truncates it. Pass `MaterialTheme.colorScheme.surgeControlBorder` — the C1
+ * control-boundary token, ≥3:1 against surface and background in both schemes — to keep
+ * the ring visible on keyboard focus.
+ */
+fun Modifier.surgeFocusRing(
+    focused: Boolean,
+    color: Color,
+    shape: Shape,
+    width: Dp = 2.dp,
+): Modifier = if (focused) border(width, color, shape) else this
 
 /**
  * Fills [shape] with the themed surface and a 1dp outline stroke. Composable so it can
@@ -115,7 +162,13 @@ fun SurgeButton(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
-    val primary = MaterialTheme.colorScheme.primary
+    val hovered by interactionSource.collectIsHoveredAsState()
+    val focused by interactionSource.collectIsFocusedAsState()
+    val colorScheme = MaterialTheme.colorScheme
+    val primary = colorScheme.primary
+    // Hover/press wash deepens the resting wash; on the solid-emphasis fill it tints with
+    // onPrimary so the step stays visible over the primary itself.
+    val washColor = if (emphasis) colorScheme.onPrimary else primary
 
     Box(
         modifier = modifier
@@ -131,10 +184,13 @@ fun SurgeButton(
             )
             .clip(MediumRound)
             .background(if (emphasis) primary else primary.copy(alpha = 0.12f))
+            .surgeStateWash(hovered = hovered, pressed = pressed, color = washColor, shape = MediumRound)
+            .surgeFocusRing(focused = focused, color = colorScheme.surgeControlBorder, shape = MediumRound)
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
                 enabled = enabled,
+                role = Role.Button,
                 onClick = onClick,
             )
             .heightIn(min = 36.dp)
@@ -149,7 +205,11 @@ fun SurgeButton(
     }
 }
 
-/** Label-style text button tinted [tint]; dims when disabled. */
+/**
+ * Label-style text button tinted [tint]; dims when disabled. Hover/press paint a small
+ * wash chip behind the bare label (rounded to `shapes.small`) and keyboard focus adds the
+ * control-boundary ring — both drawn without padding so layout stays untouched.
+ */
 @Composable
 fun SurgeTextButton(
     text: String,
@@ -159,16 +219,23 @@ fun SurgeTextButton(
     enabled: Boolean = true,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val hovered by interactionSource.collectIsHoveredAsState()
+    val focused by interactionSource.collectIsFocusedAsState()
     Text(
         text = text,
         style = MaterialTheme.typography.labelLarge,
         color = tint.copy(alpha = if (enabled) 1f else 0.4f),
-        modifier = modifier.clickable(
-            interactionSource = interactionSource,
-            indication = null,
-            enabled = enabled,
-            onClick = onClick,
-        ),
+        modifier = modifier
+            .surgeStateWash(hovered = hovered, pressed = pressed, color = tint, shape = MaterialTheme.shapes.small)
+            .surgeFocusRing(focused = focused, color = MaterialTheme.colorScheme.surgeControlBorder, shape = MaterialTheme.shapes.small)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                enabled = enabled,
+                role = Role.Button,
+                onClick = onClick,
+            ),
     )
 }
 
@@ -284,6 +351,10 @@ fun <T> SurgeSegmentedControl(
     Row(modifier = modifier.fillMaxWidth()) {
         options.forEachIndexed { index, option ->
             val isSelected = option == selected
+            val interactionSource = remember { MutableInteractionSource() }
+            val pressed by interactionSource.collectIsPressedAsState()
+            val hovered by interactionSource.collectIsHoveredAsState()
+            val focused by interactionSource.collectIsFocusedAsState()
             val tint = if (isSelected) {
                 MaterialTheme.colorScheme.primary
             } else {
@@ -301,11 +372,17 @@ fun <T> SurgeSegmentedControl(
                             Color.Transparent
                         },
                     )
+                    .surgeStateWash(hovered = hovered, pressed = pressed, color = tint, shape = MaterialTheme.shapes.small)
                     .border(1.dp, tint, MaterialTheme.shapes.small)
+                    .surgeFocusRing(focused = focused, color = MaterialTheme.colorScheme.surgeControlBorder, shape = MaterialTheme.shapes.small)
                     .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
+                        interactionSource = interactionSource,
                         indication = null,
+                        role = Role.RadioButton,
                     ) { if (!isSelected) onSelect(option) }
+                    // `this.` because the control's own `selected` parameter shadows the
+                    // semantics property inside the lambda.
+                    .semantics { this.selected = isSelected }
                     .padding(vertical = 10.dp),
                 contentAlignment = Alignment.Center,
             ) {
@@ -463,19 +540,17 @@ fun SurgeSnackbarHost(hostState: SnackbarHostState, modifier: Modifier = Modifie
                     text = visuals.message,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        // The custom host bypasses M3's snackbar, whose message is a polite
+                        // live region by default — announce transient messages here too.
+                        .semantics { liveRegion = LiveRegionMode.Polite },
                 )
                 if (actionLabel != null) {
-                    Text(
+                    SurgeTextButton(
                         text = actionLabel,
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier
-                            .padding(start = 16.dp)
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                            ) { data.performAction() },
+                        onClick = { data.performAction() },
+                        modifier = Modifier.padding(start = 16.dp),
                     )
                 }
             }
@@ -483,19 +558,39 @@ fun SurgeSnackbarHost(hostState: SnackbarHostState, modifier: Modifier = Modifie
     }
 }
 
-/** One-line, tap-to-dismiss result banner for delete/cleanup outcomes. */
+/**
+ * One-line, tap-to-dismiss result banner for delete/cleanup outcomes. Announced when it
+ * appears (polite live region) with a state description naming the dismiss gesture.
+ * Draws the surge-panel look inline (rather than wrapping [SurgePanel]) so the hover/press
+ * wash layers above the panel's surface fill — [SurgePanel] paints its own background over
+ * anything its caller's modifier chain draws.
+ */
 @Composable
 fun SurgeResultBanner(text: String, onDismiss: () -> Unit) {
-    SurgePanel(
+    val strings = LocalStrings.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val hovered by interactionSource.collectIsHoveredAsState()
+    val focused by interactionSource.collectIsFocusedAsState()
+    Box(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 4.dp)
+            .surgePanel()
+            .surgeStateWash(hovered = hovered, pressed = pressed, color = MaterialTheme.colorScheme.primary, shape = MediumRound)
+            .surgeFocusRing(focused = focused, color = MaterialTheme.colorScheme.surgeControlBorder, shape = MediumRound)
+            .semantics {
+                liveRegion = LiveRegionMode.Polite
+                stateDescription = strings.bannerDismissHint
+            }
             .clickable(
-                interactionSource = remember { MutableInteractionSource() },
+                interactionSource = interactionSource,
                 indication = null,
+                role = Role.Button,
                 onClick = onDismiss,
-            ),
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+            )
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        contentAlignment = Alignment.CenterStart,
     ) {
         Text(
             text = text,

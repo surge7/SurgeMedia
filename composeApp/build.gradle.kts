@@ -1,3 +1,7 @@
+// File-level opt-in: compose.uiTest (the Compose plugin's UI-test harness, used by the
+// primitives' semantics tests below) is tagged experimental in the plugin's DSL.
+@file:OptIn(org.jetbrains.compose.ExperimentalComposeLibrary::class)
+
 import org.gradle.api.tasks.testing.Test
 import org.gradle.testretry.TestRetryTaskExtension
 import org.gradle.jvm.toolchain.JavaLanguageVersion
@@ -79,6 +83,9 @@ kotlin {
         jvmTest.dependencies {
             implementation(libs.kotlin.test)
             implementation(libs.kotlinx.coroutines.test)
+            // Compose UI test harness (runComposeUiTest) for the primitives' semantics
+            // assertions — the Compose plugin's test-scope artifact, no runtime dep.
+            implementation(compose.uiTest)
         }
     }
     // Vendor-pin the toolchain: the jpackaged runtime is jlinked from this JDK, and the
