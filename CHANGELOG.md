@@ -38,6 +38,54 @@
 - **Flaky connections no longer hard-fail a search or torrent fetch**: the tracker client
   now bounds connect/socket time and retries the idempotent fetches twice with backoff on
   I/O errors — auth/captcha answers are still never retried.
+- **Paging no longer wipes your search results**: loading the next page used to reset the
+  list and its scroll position, and a failed page load emptied it. New pages now append in
+  place (results and scroll kept), a failed load shows an inline retry, and the next page
+  auto-loads when you scroll to the end. Title classification moved off the UI thread, so
+  filtering large result sets stays smooth.
+- **Filters say so when they hide everything**: a format/quality filter matching none of
+  the loaded results used to render a silently empty list — the screen now reports
+  "0 of N shown" and offers a one-tap filter reset.
+- **Sorting owns its scope**: the sort control now hints that it orders the results
+  loaded so far, not the whole tracker.
+- **Search rows are easier to scan**: rows are marked when their release is already in
+  Downloads or Downloaded, the query field gained a clear button, a result count (and the
+  filtered-visible count) sits above the list, and screen readers now speak seeds/leechs
+  as part of a proper row description instead of bare numbers.
+- **The light theme is readable again**: low-contrast text and controls were retuned to
+  meet WCAG AA on light backgrounds, controls gained visible boundaries, surfaces use
+  proper container roles, and dialogs consistently use the navy palette.
+- **Screen readers and keyboards get first-class treatment**: screens and dialogs expose
+  proper semantic roles and live regions (progress and state changes are announced), and
+  interactive elements show hover/focus rings so keyboard navigation is visible.
+- **Touch targets you can actually hit**: buttons and rows meet the 48dp minimum,
+  destructive actions are separated from safe ones (no more accidental "Clear history"
+  taps), and the phone layout uses a larger type scale.
+- **Download cards tell the whole story**: finalize outcomes are reported precisely
+  (what landed where, what failed and why), cards show percentage and ETA while
+  downloading, finished history is separated from the active queue, clearing history asks
+  for confirmation, and a "Pause all" action is available.
+- **Settings polish**: the login action is emphasized, logging out asks for confirmation,
+  advanced options moved behind a disclosure, the mirror setting gained a reset, and the
+  Wi-Fi-only wording now says "unmetered" networks explicitly.
+- **Fewer mis-taps in the download list**: card actions wrap instead of clipping on
+  narrow screens, snackbars stop stacking without end, and the storage folder pickers use
+  localized titles.
+- **The app shell survives rotation**: the selected tab and in-progress screens keep
+  their state across rotation and configuration changes on Android.
+- **Quitting with active downloads asks first**: closing the desktop window while the
+  queue works shows a confirmation and, on confirm, winds the queue and the torrent
+  engine down in order instead of killing transfers mid-write.
+- **Faster first frame**: the torrent engine now starts asynchronously instead of
+  blocking the first render, so launch feels snappier.
+- **Desktop window comfort**: a minimum window size keeps the layout intact, size and
+  position are remembered between launches, Escape closes dialogs, Cmd+K jumps to search,
+  and launching a second instance surfaces the running one instead of doing nothing.
+- **Permissions are asked only when needed**: notification and storage permissions are
+  requested at the action that requires them, not all at once at first launch.
+- **Finished downloads announce themselves**: Windows/Linux get a tray balloon per
+  completed download, the cold-start background matches the theme (no white flash in dark
+  mode), and the Downloaded tab refreshes live as files land.
 
 ## 0.5.0 (2026-11-21)
 
