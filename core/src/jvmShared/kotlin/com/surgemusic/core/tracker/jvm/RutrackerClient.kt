@@ -20,7 +20,9 @@ import io.ktor.http.ContentType
 import io.ktor.http.Parameters
 import io.ktor.http.contentType
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import java.io.IOException
 
 /**
  * rutracker.org client.
@@ -36,13 +38,27 @@ import kotlinx.coroutines.withContext
  *
  * Auth cookie note: rutracker now sets `bb_session` (the classic `bb_data` is accepted as
  * a legacy fallback when capturing from password login).
+ *
+ * Timeouts + retry: connect 10s, socket 20s, request 30s (HttpTimeout). The idempotent GETs —
+ * [search] and [torrentFile] — retry on java.io.IOException only (ktor's connect/socket/request
+ * timeouts are IOException subtypes): [retryDelaysMs] extra attempts with matching backoff
+ * (2 retries, 750ms then 1500ms, by default), so a flaky connection doesn't hard-fail a
+ * search/download. [TrackerError] is not an IOException — its kinds (auth/captcha/parse) are
+ * real answers and are never retried; login (POST) is not retried; CancellationException is
+ * always rethrown, never swallowed or retried.
  */
 class RutrackerClient(
     private val baseUrl: String = DEFAULT_BASE_URL,
+    /** Backoff delays between idempotent-GET retries; the list size is the retry count. */
+    private val retryDelaysMs: List<Long> = listOf(750L, 1_500L),
 ) : TrackerClient {
 
     private val http = HttpClient(OkHttp) {
-        install(HttpTimeout) { requestTimeoutMillis = 30_000 }
+        install(HttpTimeout) {
+            connectTimeoutMillis = 10_000
+            socketTimeoutMillis = 20_000
+            requestTimeoutMillis = 30_000
+        }
     }
 
     /** Full raw Cookie header value, e.g. "bb_session=…; cf_clearance=…; bb_guid=…". */
@@ -113,45 +129,49 @@ class RutrackerClient(
 
     override suspend fun search(query: SearchQuery): Result<SearchResultPage> = runCatchingCtx {
         require(query.text.isNotBlank()) { "query text must not be blank" }
-        val resp = withContext(Dispatchers.IO) {
-            http.get("$baseUrl/forum/tracker.php") {
-                header("User-Agent", userAgent)
-                header("Cookie", cookieHeader())
-                url.parameters.append("nm", query.text)
-                url.parameters.append("start", query.start.toString())
-                query.forumId?.let { url.parameters.append("f[]", it.toString()) }
+        retryOnIoError {
+            val resp = withContext(Dispatchers.IO) {
+                http.get("$baseUrl/forum/tracker.php") {
+                    header("User-Agent", userAgent)
+                    header("Cookie", cookieHeader())
+                    url.parameters.append("nm", query.text)
+                    url.parameters.append("start", query.start.toString())
+                    query.forumId?.let { url.parameters.append("f[]", it.toString()) }
+                }
             }
+            val html = resp.bodyAsText()
+            throwIfChallenged(html)
+            throwIfRedirectedToLogin(resp.request.url.toString())
+            SearchPageParser.parse(html, query.start)
         }
-        val html = resp.bodyAsText()
-        throwIfChallenged(html)
-        throwIfRedirectedToLogin(resp.request.url.toString())
-        SearchPageParser.parse(html, query.start)
     }
 
     override suspend fun torrentFile(topicId: Long): Result<ByteArray> = runCatchingCtx {
-        val resp = withContext(Dispatchers.IO) {
-            http.get("$baseUrl/forum/dl.php") {
-                header("User-Agent", userAgent)
-                header("Cookie", cookieHeader())
-                url.parameters.append("t", topicId.toString())
+        retryOnIoError {
+            val resp = withContext(Dispatchers.IO) {
+                http.get("$baseUrl/forum/dl.php") {
+                    header("User-Agent", userAgent)
+                    header("Cookie", cookieHeader())
+                    url.parameters.append("t", topicId.toString())
+                }
             }
-        }
-        throwIfRedirectedToLogin(resp.request.url.toString())
-        val bytes = resp.readBytes()
-        if (bytes.isNotEmpty() && bytes[0] == 'd'.code.toByte()) bytes
-        else {
-            val text = String(bytes, Charsets.UTF_8)
-            when {
-                text.contains("captcha", ignoreCase = true) ->
-                    throw TrackerError("download requires captcha; retry later", TrackerErrorKind.CAPTCHA)
-                text.contains("Just a moment", ignoreCase = true) ->
-                    throw TrackerError(
-                        "Cloudflare-challenged; session cookies missing or expired — re-import from a logged-in browser",
-                        TrackerErrorKind.AUTH,
-                    )
-                text.contains("frm-login") || text.contains("action=\"login.php\"") ->
-                    throw TrackerError("session expired while fetching torrent", TrackerErrorKind.AUTH)
-                else -> throw TrackerError("unexpected dl.php response", TrackerErrorKind.PARSE)
+            throwIfRedirectedToLogin(resp.request.url.toString())
+            val bytes = resp.readBytes()
+            if (bytes.isNotEmpty() && bytes[0] == 'd'.code.toByte()) bytes
+            else {
+                val text = String(bytes, Charsets.UTF_8)
+                when {
+                    text.contains("captcha", ignoreCase = true) ->
+                        throw TrackerError("download requires captcha; retry later", TrackerErrorKind.CAPTCHA)
+                    text.contains("Just a moment", ignoreCase = true) ->
+                        throw TrackerError(
+                            "Cloudflare-challenged; session cookies missing or expired — re-import from a logged-in browser",
+                            TrackerErrorKind.AUTH,
+                        )
+                    text.contains("frm-login") || text.contains("action=\"login.php\"") ->
+                        throw TrackerError("session expired while fetching torrent", TrackerErrorKind.AUTH)
+                    else -> throw TrackerError("unexpected dl.php response", TrackerErrorKind.PARSE)
+                }
             }
         }
     }
@@ -170,6 +190,28 @@ class RutrackerClient(
     private fun throwIfRedirectedToLogin(finalUrl: String) {
         if (finalUrl.substringBefore('?').substringAfterLast('/').equals("login.php", ignoreCase = true)) {
             throw TrackerError("session expired (redirected to login)", TrackerErrorKind.AUTH)
+        }
+    }
+
+    /**
+     * Bounded retry for the idempotent GETs ([search], [torrentFile]): rerun [block] while it
+     * fails with a java.io.IOException (ktor's connect/socket/request timeouts are IOException
+     * subtypes), up to [retryDelaysMs.size] retries with the matching backoff delays.
+     * TrackerError is not an IOException — auth/parse/captcha answers are real answers and are
+     * never retried; CancellationException is always rethrown, never swallowed or retried.
+     */
+    private suspend fun <T> retryOnIoError(block: suspend () -> T): T {
+        var attempt = 0
+        while (true) {
+            try {
+                return block()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: IOException) {
+                if (attempt >= retryDelaysMs.size) throw e
+                delay(retryDelaysMs[attempt])
+                attempt++
+            }
         }
     }
 
