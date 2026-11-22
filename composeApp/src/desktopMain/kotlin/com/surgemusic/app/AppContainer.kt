@@ -25,7 +25,6 @@ import com.surgemusic.core.downloads.DownloadState
 import com.surgemusic.core.downloads.PreparedTorrent
 import com.surgemusic.core.diag.SurgeLog
 import com.surgemusic.core.engine.TorrentEngine
-import com.surgemusic.core.engine.jvm.JLibTorrentEngine
 import com.surgemusic.core.model.SearchQuery
 import com.surgemusic.core.model.SearchResultRow
 import com.surgemusic.core.tracker.TrackerClient
@@ -55,7 +54,24 @@ import kotlinx.coroutines.withContext
  * androidMain's NetworkGate pipeline.
  */
 actual object AppContainer {
-    val engine: TorrentEngine by lazy { JLibTorrentEngine() }
+
+    /**
+     * Torrent engine, desktop (quality pass D4): the concrete engine is [AsyncTorrentEngine] —
+     * JLibTorrentEngine's constructor starts the native libtorrent session (measured
+     * ~0.3–1 s cold, ~10 ms warm), and the container's old `by lazy` was first touched
+     * during the first composition on the AWT event thread (the `App()` argument chain:
+     * downloadsViewModel → downloadManager → engine), stalling the first frame by the
+     * whole construction. The proxy constructs instantly and starts the real engine on
+     * Dispatchers.IO; callers gate on it — suspending in [prepare]/[startDownload], on
+     * the manager's Dispatchers.Default workers for the queue pump, and (bounded ≤ the
+     * remaining construction, only within the first second after launch) on the UI
+     * thread for the Downloads tab's pause/cancel/remove pass-throughs. Android prewarms
+     * instead (MainActivity.onCreate).
+     */
+    private val engineAsync = AsyncTorrentEngine()
+
+    /** The [TorrentEngine] seam — the async proxy of [engineAsync]. */
+    val engine: TorrentEngine get() = engineAsync
 
     /**
      * Session persistence (Task 6; android uses KeystoreSessionStore): OS credential vault
@@ -254,10 +270,12 @@ actual object AppContainer {
     /**
      * Search→download, step 1 (plan Task 8, split for the file chooser): [TrackerAppFactory.prepare]
      * fetches the .torrent for [row] and parses its file list (a parse failure degrades
-     * to an empty list — the chooser is skipped and everything downloads).
+     * to an empty list — the chooser is skipped and everything downloads). Awaits the
+     * engine first (D4): parseFiles below would otherwise block this (Main) dispatcher
+     * on the async engine's readiness latch.
      */
     suspend fun prepare(row: SearchResultRow): Result<PreparedTorrent> =
-        TrackerAppFactory.prepare(row, trackerClient(), engine)
+        TrackerAppFactory.prepare(row, trackerClient(), engineAsync.await())
 
     /**
      * Search→download, step 2: [TrackerAppFactory.startDownload] enqueues the prepared
@@ -271,13 +289,18 @@ actual object AppContainer {
         row: SearchResultRow,
         prepared: PreparedTorrent,
         wantedFiles: Set<Int>,
-    ): Result<Unit> = TrackerAppFactory.startDownload(
-        row = row,
-        prepared = prepared,
-        wantedFiles = wantedFiles,
-        downloadManager = downloadManager,
-        stagingRoot = ::stagingDir,
-    )
+    ): Result<Unit> {
+        // Await the engine first (D4): the enqueue below parses the torrent
+        // synchronously on this (Main) dispatcher.
+        engineAsync.await()
+        return TrackerAppFactory.startDownload(
+            row = row,
+            prepared = prepared,
+            wantedFiles = wantedFiles,
+            downloadManager = downloadManager,
+            stagingRoot = ::stagingDir,
+        )
+    }
 
     private fun stagingDir(topicId: Long): String =
         Path.of(System.getProperty("user.home"), DIR_NAME, STAGING_NAME, topicId.toString()).toString()

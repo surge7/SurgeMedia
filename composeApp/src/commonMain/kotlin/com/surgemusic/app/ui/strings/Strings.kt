@@ -263,6 +263,11 @@ interface AppStrings {
     val selectNone: String
     fun filesSummary(selected: Int, total: Int, selectedSize: String, totalSize: String): String
 
+    // Quit confirmation (desktop window close with active downloads)
+    val quitTitle: String
+    val quitBody: String
+    val quitAnyway: String
+
     // Login overlays
     val signInTitle: String
     val saveSession: String
@@ -478,6 +483,12 @@ object EnStrings : AppStrings {
     override val selectNone = "None"
     override fun filesSummary(selected: Int, total: Int, selectedSize: String, totalSize: String) =
         "$selected of $total files · $selectedSize of $totalSize"
+
+    override val quitTitle = "Quit Surge Media?"
+    override val quitBody =
+        "Downloads are still in progress. Quitting stops them — the queue is saved and " +
+            "resumes on the next launch."
+    override val quitAnyway = "Quit anyway"
 
     override val signInTitle = "Sign in"
     override val saveSession = "Save session"
@@ -708,6 +719,12 @@ object RuStrings : AppStrings {
     override val selectNone = "Ничего"
     override fun filesSummary(selected: Int, total: Int, selectedSize: String, totalSize: String) =
         "$selected из $total файлов · $selectedSize из $totalSize"
+
+    override val quitTitle = "Выйти из Surge Media?"
+    override val quitBody =
+        "Загрузки ещё идут. Если выйти, они остановятся — очередь сохранится и " +
+            "продолжится при следующем запуске."
+    override val quitAnyway = "Всё равно выйти"
 
     override val signInTitle = "Вход"
     override val saveSession = "Сохранить сессию"

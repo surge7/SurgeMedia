@@ -1,5 +1,8 @@
 package com.surgemusic.app
 
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.dp
@@ -8,15 +11,33 @@ import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import com.surgemusic.app.ui.components.SurgeTextButton
 import com.surgemusic.app.ui.login.DesktopLoginScreen
+import com.surgemusic.app.ui.strings.AppStrings
+import com.surgemusic.app.ui.strings.stringsFor
 import com.surgemusic.core.diag.SurgeLog
+import com.surgemusic.core.downloads.DownloadStates
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.nio.channels.FileChannel
 import java.nio.channels.FileLock
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardOpenOption
 import java.time.Instant
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.concurrent.thread
 
 /**
  * Compose Desktop entry point (plan Tasks 5/6): the themed window hosts the real [App]
@@ -41,6 +62,13 @@ import java.time.Instant
  * (the [SurgeLog] seam) is appended to `~/.surgemusic/logs/surgemusic.log`
  * (see [installLogSink]) — a packaged desktop build discards stdout, so the file sink is
  * the only place diagnosable lines survive.
+ *
+ * Quit (quality pass D3): closing the window is confirm-and-quit — with anything in the
+ * queue still needing service it asks first ("Quit anyway / Cancel"), then tears the
+ * download manager and the torrent engine down in a shutdown bounded by a watchdog halt
+ * (see [requestClose] / [shutdownAndExit]); the engine itself is started asynchronously
+ * at startup ([AsyncTorrentEngine], quality pass D4) so first composition never waits
+ * out the native session start.
  */
 fun main() {
     // One instance at a time, before any window/AWT exists. A second launch prints a
@@ -80,8 +108,93 @@ fun main() {
     val titleBarHeight = if (IsMacOs) measureNativeTitleBarHeight() else 0.dp
 
     application {
+        // Active strings + theme for the quit dialog (D3): resolved exactly like App()
+        // resolves its own, because the dialog lives beside the window it confirms —
+        // outside the shell's composition and its CompositionLocals.
+        val language by AppContainer.settingsViewModel.language.collectAsState()
+        val localeTickState by AppContainer.localeTick.collectAsState()
+        val strings = remember(language, localeTickState) { stringsFor(language, systemLanguageIsRussian()) }
+        val themeMode by AppContainer.settingsViewModel.themeMode.collectAsState()
+
+        // Confirm-and-quit (D3): the close request shows the quit dialog when the
+        // restored queue still has anything that needs service; the shutdown path itself
+        // is guarded idempotent — a second close request (or a second "Quit anyway"
+        // click) while the teardown runs is a no-op, never a double shutdown.
+        var showQuitConfirm by remember { mutableStateOf(false) }
+        val shutdownStarted = remember { AtomicBoolean(false) }
+        val quitScope = rememberCoroutineScope()
+
+        // Orderly, time-bounded shutdown: stop the manager first (engine-event collector,
+        // finalize continuations, persistence writes), then the engine (native libtorrent
+        // session stop, ~0.75 s measured). Both closes block, so they run off the UI
+        // thread. The withTimeoutOrNull below bounds only the wait — session.stop() is
+        // non-suspending native code that cancellation cannot interrupt, and a hung close
+        // would leave non-daemon AWT/session threads keeping the process alive after
+        // [exitApplication]. The watchdog is the bound's teeth: armed only here, it halts
+        // the process at the deadline unless the orderly teardown finished in time
+        // ([orderlyDone] disarms it) — normally it never fires, the orderly path wins the
+        // race. Overruns are logged via the SurgeLog file sink (stdout is discarded in a
+        // packaged build). No resume-data saving: torrent re-verification on the next
+        // start is the accepted cost (deferred quality-pass item, see the D3 report).
+        val shutdownAndExit: () -> Unit = {
+            if (shutdownStarted.compareAndSet(false, true)) {
+                showQuitConfirm = false
+                // Daemon + halt(0) so the backstop itself can never keep the process
+                // alive; a halt racing the very end of a successful exit skips only the
+                // trivial monitor-stopping shutdown hooks.
+                val orderlyDone = AtomicBoolean(false)
+                thread(start = true, isDaemon = true, name = "quit-watchdog") {
+                    Thread.sleep(QUIT_SHUTDOWN_TIMEOUT_MS)
+                    if (!orderlyDone.get()) {
+                        SurgeLog.warn("shutdown", "orderly shutdown overran ${QUIT_SHUTDOWN_TIMEOUT_MS} ms — halting the process")
+                        Runtime.getRuntime().halt(0)
+                    }
+                }
+                quitScope.launch {
+                    val overran = withTimeoutOrNull(QUIT_SHUTDOWN_TIMEOUT_MS) {
+                        withContext(Dispatchers.IO) {
+                            runCatching { AppContainer.downloadManager.close() }.onFailure { t ->
+                                SurgeLog.warn("shutdown", "downloadManager.close failed: ${t.message ?: t::class.simpleName}")
+                            }
+                            runCatching { AppContainer.engine.close() }.onFailure { t ->
+                                SurgeLog.warn("shutdown", "engine.close failed: ${t.message ?: t::class.simpleName}")
+                            }
+                        }
+                    } == null
+                    if (overran) {
+                        // The deadline hit while the close was (or still is) hung: the
+                        // watchdog halts at the same deadline; this path only gets to
+                        // exit gracefully when the close returned late.
+                        SurgeLog.warn("shutdown", "orderly shutdown overran ${QUIT_SHUTDOWN_TIMEOUT_MS} ms — exiting anyway")
+                    } else {
+                        orderlyDone.set(true) // closes done inside the bound — disarm
+                    }
+                    exitApplication()
+                }
+            }
+        }
+
+        // Window close (D3): wait out the queue restore briefly (the android FGS gate's
+        // pattern) so a quit landing right after launch still sees the persisted queue,
+        // then confirm when anything needs service (QUEUED/DOWNLOADING/PAUSED/FINALIZING
+        // would be killed mid-transfer) or shut down directly when idle.
+        val requestClose: () -> Unit = {
+            if (!shutdownStarted.get()) {
+                quitScope.launch {
+                    withTimeoutOrNull(QUIT_RESTORE_WAIT_MS) {
+                        AppContainer.downloadManager.restoreCompleted.first { it }
+                    }
+                    if (DownloadStates.needsService(AppContainer.downloadManager.items.value)) {
+                        showQuitConfirm = true
+                    } else {
+                        shutdownAndExit()
+                    }
+                }
+            }
+        }
+
         Window(
-            onCloseRequest = ::exitApplication,
+            onCloseRequest = { requestClose() },
             title = "Surge Media",
             state = rememberWindowState(
                 width = 1080.dp,
@@ -137,8 +250,63 @@ fun main() {
                 // macOS: reserve the native title-bar strip and paint it in the theme colour.
                 windowTopInset = titleBarHeight,
             )
+
+            // Quit confirmation (D3) — over everything, themed like the shell (the dialog
+            // sits outside App's composition, so it applies SurgeMediaTheme itself).
+            if (showQuitConfirm) {
+                SurgeMediaTheme(themeMode = themeMode) {
+                    QuitConfirmDialog(
+                        strings = strings,
+                        onQuit = shutdownAndExit,
+                        onDismiss = { showQuitConfirm = false },
+                    )
+                }
+            }
         }
     }
+}
+
+/**
+ * The quit confirmation (D3): same anatomy as [com.surgemusic.app.ui.components.SurgeConfirmDialog]
+ * (title-small heading, body-medium body, error-tinted confirm + Cancel) but with its own
+ * labels — the shared dialog hardcodes the delete strings and must not grow the
+ * desktop-only quit wording. The engine stop behind "Quit anyway" takes under a second
+ * (measured ~0.75 s), during which the dialog is already gone and a second quit attempt
+ * is absorbed by the shutdown guard.
+ */
+@Composable
+private fun QuitConfirmDialog(
+    strings: AppStrings,
+    onQuit: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = strings.quitTitle,
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+        },
+        text = {
+            Text(
+                text = strings.quitBody,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        },
+        confirmButton = {
+            SurgeTextButton(
+                text = strings.quitAnyway,
+                onClick = onQuit,
+                tint = MaterialTheme.colorScheme.error,
+            )
+        },
+        dismissButton = {
+            SurgeTextButton(text = strings.cancel, onClick = onDismiss)
+        },
+    )
 }
 
 /**
@@ -236,3 +404,20 @@ private const val APP_STATE_DIR = ".surgemusic"
 
 /** Log-file size cap (~1 MB) — the file is deleted + recreated once it exceeds this. */
 private const val LOG_CAP_BYTES = 1_000_000L
+
+/**
+ * Quit shutdown bound (D3): the orderly teardown — manager close, then the engine's
+ * native session stop (~0.75 s measured) — must finish within this. Enforcement is the
+ * daemon watchdog armed at shutdown start: at the deadline it halts the process unless
+ * the teardown completed in time (the coroutine's timeout bounds only the wait — a hung
+ * non-suspending close cannot be interrupted). Generous over the measured cost so a
+ * normal quit never hits it.
+ */
+private const val QUIT_SHUTDOWN_TIMEOUT_MS = 2_000L
+
+/**
+ * How long the close request waits for the manager's queue restore (D3) — a quit in the
+ * first moments after launch would otherwise read the pre-restore (empty) queue and skip
+ * the confirmation. The restore is a small file read; this is pure belt-and-braces.
+ */
+private const val QUIT_RESTORE_WAIT_MS = 1_000L
