@@ -22,15 +22,15 @@ Build a store-signed release APK:
     export SURGEMUSIC_KEYSTORE_PASSWORD=…
     export SURGEMUSIC_KEY_ALIAS=surgemedia
     export SURGEMUSIC_KEY_PASSWORD=…
-    ./gradlew :composeApp:assembleRelease
+    ./gradlew :app-android:assembleRelease
 
 Without those env vars `assembleRelease` still succeeds but falls back to the **debug**
 keystore — fine for testing, never for stores. Verify who signed before uploading:
 
     $ANDROID_HOME/build-tools/35.0.0/apksigner verify --print-certs \
-      composeApp/build/outputs/apk/release/composeApp-release.apk
+      app-android/build/outputs/apk/release/app-android-release.apk
 
-APK path: `composeApp/build/outputs/apk/release/composeApp-release.apk`
+APK path: `app-android/build/outputs/apk/release/app-android-release.apk`
 (~70 MB; contains `arm64-v8a` + `x86_64` native libs — no `armeabi-v7a`).
 
 ## 1. GitHub
@@ -46,7 +46,7 @@ APK path: `composeApp/build/outputs/apk/release/composeApp-release.apk`
        git tag -a v0.2.0 -m "Surge Media 0.2.0"
        git push origin main --tags
        gh release create v0.2.0 --title "Surge Media 0.2.0" --notes-file CHANGELOG.md \
-         composeApp/build/outputs/apk/release/composeApp-release.apk
+         app-android/build/outputs/apk/release/app-android-release.apk
 
    Attach the APK's SHA-256 to the release notes (`shasum -a 256 <apk>`).
 
@@ -63,7 +63,7 @@ APK path: `composeApp/build/outputs/apk/release/composeApp-release.apk`
 3. Privacy-policy URL for listings: `https://github.com/surge7/SurgeMedia/blob/main/docs/PRIVACY.md`.
 
 4. Protect `main` (require the `ci` workflow) once team flow matters. CI already runs on
-   every push/PR: `:core:jvmTest`, `:cli:build`, `:composeApp:assembleDebug`,
+   every push/PR: `:core:jvmTest`, `:cli:build`, `:app-android:assembleDebug`,
    `:composeApp:testDebugUnitTest`, `:composeApp:jvmTest` (ubuntu), and the same JVM tests
    plus `:composeApp:packageDistributionForCurrentOS` (Windows — MSI/EXE artifacts).
 
@@ -122,9 +122,9 @@ Russian-facing description.
 
 ## 4. Per-release checklist
 
-1. Bump `versionCode` (+1) and `versionName` in `composeApp/build.gradle.kts`, and
+1. Bump `versionCode` (+1) and `versionName` in `app-android/build.gradle.kts`, and
    `Version.APP` in `core/.../Version.kt`; add a `CHANGELOG.md` entry.
-2. `./gradlew :core:jvmTest :cli:build :composeApp:assembleDebug :composeApp:assembleRelease :composeApp:testDebugUnitTest :composeApp:jvmTest`
+2. `./gradlew :core:jvmTest :cli:build :app-android:assembleDebug :app-android:assembleRelease :composeApp:testDebugUnitTest :composeApp:jvmTest`
 3. `git commit`, `git tag -a vX.Y.Z -m "Surge Media X.Y.Z"`.
 4. Build the signed APK (§0), record SHA-256, GitHub Release with the APK (§1.2).
 5. `git push origin main --tags && git push gitverse main --tags`.
@@ -132,7 +132,7 @@ Russian-facing description.
 
 ## 5. Caveats / future work
 
-- **APK only** right now; `./gradlew :composeApp:bundleRelease` produces an AAB if a
+- **APK only** right now; `./gradlew :app-android:bundleRelease` produces an AAB if a
   store that consumes bundles is added later.
 - **No `armeabi-v7a`** native lib — RuStore's device filter handles this automatically;
   add the jlibtorrent artifact if 32-bit coverage is ever needed.
