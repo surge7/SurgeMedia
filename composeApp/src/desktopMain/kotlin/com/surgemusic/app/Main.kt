@@ -5,31 +5,52 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEvent
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
+import androidx.compose.ui.window.WindowPlacement
 import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import com.surgemusic.app.ui.components.SurgeTextButton
 import com.surgemusic.app.ui.login.DesktopLoginScreen
 import com.surgemusic.app.ui.strings.AppStrings
 import com.surgemusic.app.ui.strings.stringsFor
+import com.surgemusic.app.window.DesktopWindowStateStore
+import com.surgemusic.app.window.WindowSnapshot
 import com.surgemusic.core.diag.SurgeLog
 import com.surgemusic.core.downloads.DownloadStates
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.awt.Dimension
+import java.awt.GraphicsEnvironment
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.InetAddress
 import java.nio.channels.FileChannel
 import java.nio.channels.FileLock
 import java.nio.file.Files
@@ -37,7 +58,10 @@ import java.nio.file.Path
 import java.nio.file.StandardOpenOption
 import java.time.Instant
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+import javax.swing.SwingUtilities
 import kotlin.concurrent.thread
+import kotlin.math.roundToInt
 
 /**
  * Compose Desktop entry point (plan Tasks 5/6): the themed window hosts the real [App]
@@ -69,6 +93,15 @@ import kotlin.concurrent.thread
  * (see [requestClose] / [shutdownAndExit]); the engine itself is started asynchronously
  * at startup ([AsyncTorrentEngine], quality pass D4) so first composition never waits
  * out the native session start.
+ *
+ * Window behaviour (quality pass D5): the geometry (size, position, maximized) is
+ * remembered across launches — persisted continuously (debounced) to
+ * `~/.surgemusic/window-state.properties` (see [DesktopWindowStateStore]) so even the D3
+ * watchdog halt finds it on disk — with a minimum size ([MIN_WINDOW_WIDTH],
+ * [MIN_WINDOW_HEIGHT]); the window-level key handler (onPreviewKeyEvent) wires Cmd/Ctrl+K
+ * (switch the shell to the Search tab) and Escape (back — routed into the shell's back
+ * state through [backTick]); and a second launch surfaces this window instead of only
+ * dying with a stdout line (see [acquireSingleInstanceLock] / [startSurfaceListener]).
  */
 fun main() {
     // One instance at a time, before any window/AWT exists. A second launch prints a
@@ -81,6 +114,11 @@ fun main() {
 
     // The logging seam's file sink, before anything logs (the gate/engine start below).
     installLogSink()
+
+    // Second-launch surfacing (D5): listen for the one-datagram "show yourself" ping a
+    // second launch sends when it loses the single-instance lock, and bring this window
+    // forward. Daemon loop; the window closure is registered once the Window composes.
+    startSurfaceListener()
 
     // OS-language watch: polls every 10s so AppLanguage.SYSTEM follows an OS-language
     // change live (Locale.setDefault + a tick bump → the shell re-resolves its strings)
@@ -108,6 +146,48 @@ fun main() {
     val titleBarHeight = if (IsMacOs) measureNativeTitleBarHeight() else 0.dp
 
     application {
+        // Remembered window state (D5): restore the last geometry from
+        // `~/.surgemusic/window-state.properties` (defaults 1080×720 centered when the
+        // file is missing/corrupt or the saved position fell off every screen), then keep
+        // persisting it continuously as the window moves — see the debounced collector
+        // below and [DesktopWindowStateStore] for why the save never runs on the EDT.
+        val windowStateStore = remember { DesktopWindowStateStore() }
+        val initialGeometry = remember(windowStateStore) { restoredWindowGeometry(windowStateStore) }
+        val windowState = rememberWindowState(
+            placement = if (initialGeometry.maximized) WindowPlacement.Maximized else WindowPlacement.Floating,
+            size = DpSize(initialGeometry.widthDp.dp, initialGeometry.heightDp.dp),
+            position = initialGeometry.xDp?.let { x ->
+                initialGeometry.yDp?.let { y -> WindowPosition(x.dp, y.dp) }
+            } ?: WindowPosition(Alignment.Center),
+        )
+        // Last Floating-placement geometry — what gets persisted while the window is
+        // maximized (a maximized size/position is the screen's, not the user's), and what
+        // [requestClose] flushes without racing the debounced writer for freshness.
+        var lastFloatingGeometry by remember { mutableStateOf(initialGeometry.copy(maximized = false)) }
+        val snapshotNow: () -> WindowSnapshot = {
+            if (windowState.placement == WindowPlacement.Maximized) {
+                lastFloatingGeometry.copy(maximized = true)
+            } else {
+                val position = windowState.position as? WindowPosition.Absolute
+                lastFloatingGeometry.copy(
+                    widthDp = windowState.size.width.value,
+                    heightDp = windowState.size.height.value,
+                    xDp = position?.x?.value ?: lastFloatingGeometry.xDp,
+                    yDp = position?.y?.value ?: lastFloatingGeometry.yDp,
+                )
+            }
+        }
+
+        // Focus-search shortcut (D5): the window-level Cmd/Ctrl+K handler below bumps this
+        // tick; the shell collects it and lands on the Search tab.
+        val focusSearchTick = remember { MutableStateFlow(0) }
+
+        // Escape as back (D5): the window-level handler bumps this tick; the shell routes
+        // it into its own back state (dismiss the login overlay, close the details
+        // drill-down; nothing when already at the top level). The shell owns that state,
+        // so the routing lives in App(), not here.
+        val backTick = remember { MutableStateFlow(0) }
+
         // Active strings + theme for the quit dialog (D3): resolved exactly like App()
         // resolves its own, because the dialog lives beside the window it confirms —
         // outside the shell's composition and its CompositionLocals.
@@ -177,9 +257,12 @@ fun main() {
         // Window close (D3): wait out the queue restore briefly (the android FGS gate's
         // pattern) so a quit landing right after launch still sees the persisted queue,
         // then confirm when anything needs service (QUEUED/DOWNLOADING/PAUSED/FINALIZING
-        // would be killed mid-transfer) or shut down directly when idle.
+        // would be killed mid-transfer) or shut down directly when idle. The geometry
+        // flushes first (D5) — before any teardown, so the quit-confirm wait and even the
+        // D3 watchdog halt can never lose the last window move/resize.
         val requestClose: () -> Unit = {
             if (!shutdownStarted.get()) {
+                windowStateStore.save(snapshotNow())
                 quitScope.launch {
                     withTimeoutOrNull(QUIT_RESTORE_WAIT_MS) {
                         AppContainer.downloadManager.restoreCompleted.first { it }
@@ -193,17 +276,83 @@ fun main() {
             }
         }
 
+        // Continuous geometry persistence (D5): every placement/size/position change
+        // lands on disk within WINDOW_SAVE_DEBOUNCE_MS of settling — a quit through ANY
+        // path (including the D3 watchdog halt, which skips shutdown hooks) then finds
+        // the geometry already saved. While maximized, the last Floating geometry is what
+        // gets persisted (see [lastFloatingGeometry]); Fullscreen is never persisted.
+        LaunchedEffect(windowStateStore) {
+            snapshotFlow { Triple(windowState.placement, windowState.size, windowState.position) }
+                .collectLatest { (placement, _, _) ->
+                    when (placement) {
+                        WindowPlacement.Floating -> {
+                            lastFloatingGeometry = snapshotNow()
+                            delay(WINDOW_SAVE_DEBOUNCE_MS)
+                            windowStateStore.save(lastFloatingGeometry)
+                        }
+                        WindowPlacement.Maximized -> {
+                            delay(WINDOW_SAVE_DEBOUNCE_MS)
+                            windowStateStore.save(lastFloatingGeometry.copy(maximized = true))
+                        }
+                        WindowPlacement.Fullscreen -> Unit
+                    }
+                }
+        }
+
         Window(
             onCloseRequest = { requestClose() },
             title = "Surge Media",
-            state = rememberWindowState(
-                width = 1080.dp,
-                height = 720.dp,
-                // CMP 1.12.0 has no Platform.WindowCenter — WindowPosition(Alignment)
-                // is the Aligned variant that centers the window on screen.
-                position = WindowPosition(Alignment.Center),
-            ),
+            state = windowState,
+            // Window-level keys (D5), preview-level so they fire regardless of which
+            // component holds focus, and consumed so a text field never sees them:
+            // - Cmd+K (macOS Meta) / Ctrl+K — the platform "focus the location field"
+            //   convention → focusSearchTick.
+            // - Escape — the desktop back key → backTick (the shell decides what back
+            //   means). Repeat KeyDowns are harmless: the tick collectors' reactions are
+            //   idempotent. Dialogs (quit confirm, file chooser) are separate windows —
+            //   their Escape reaches onDismissRequest untouched.
+            onPreviewKeyEvent = { event: KeyEvent ->
+                when {
+                    event.type == KeyEventType.KeyDown &&
+                        (event.isCtrlPressed || event.isMetaPressed) &&
+                        event.key == Key.K -> {
+                        focusSearchTick.value += 1
+                        true
+                    }
+                    event.type == KeyEventType.KeyDown && event.key == Key.Escape -> {
+                        backTick.value += 1
+                        true
+                    }
+                    else -> false
+                }
+            },
         ) {
+            // Minimum window size (D5): around the shell's CompactBreakpoint (700dp), so
+            // the smallest usable window still fits the medium-tier NavigationRail layout
+            // instead of collapsing into an unusable bottom-bar sliver. AWT wants pixels —
+            // convert once per density. (CMP 1.12's Window composable has no min-size
+            // parameters; this is the supported AWT route.)
+            val density = LocalDensity.current
+            LaunchedEffect(window, density) {
+                with(density) {
+                    window.minimumSize = Dimension(
+                        MIN_WINDOW_WIDTH.toPx().roundToInt(),
+                        MIN_WINDOW_HEIGHT.toPx().roundToInt(),
+                    )
+                }
+            }
+
+            // Second-launch surfacing (D5): register what a valid datagram on the
+            // surface port runs — un-minimize, then raise the window on the EDT (the
+            // listener wraps this in invokeLater). Re-registered per recomposition, cheap.
+            SideEffect {
+                surfaceRequest.set {
+                    windowState.isMinimized = false
+                    window.toFront()
+                    window.requestFocus()
+                }
+            }
+
             // Native title-bar overlay: transparent bar, full-height content, no native
             // title text. Applied per window instance — the shell creates a fresh frame
             // every time it is un-hidden from the tray.
@@ -249,6 +398,10 @@ fun main() {
                 localeTick = AppContainer.localeTick,
                 // macOS: reserve the native title-bar strip and paint it in the theme colour.
                 windowTopInset = titleBarHeight,
+                // Cmd/Ctrl+K → the Search tab, Escape → back (quality pass D5; see
+                // onPreviewKeyEvent above).
+                focusSearchTick = focusSearchTick,
+                backTick = backTick,
             )
 
             // Quit confirmation (D3) — over everything, themed like the shell (the dialog
@@ -311,11 +464,15 @@ private fun QuitConfirmDialog(
 
 /**
  * Single instance: `tryLock` on `~/.surgemusic/app.lock` — non-blocking, so a second
- * launch fails fast with a printed line. The channel and lock are pinned in
- * [InstanceLock] for the process lifetime (an unreferenced FileLock can be finalized
- * away, which would silently re-allow a second instance). Returns false when another
- * instance holds the lock; true when this instance owns it — or when the lock file
- * cannot be created at all (an infra failure must not make the app unlaunchable).
+ * launch fails fast with a printed line. When the lock is lost, the second launch sends
+ * the [SINGLE_INSTANCE_PAYLOAD] datagram to the loopback [SINGLE_INSTANCE_PORT] before
+ * exiting, so the running instance brings its window forward (quality pass D5 — a
+ * packaged app shows no stdout, the surfacing is the only visible reaction). The channel
+ * and lock are pinned in [InstanceLock] for the process lifetime (an unreferenced
+ * FileLock can be finalized away, which would silently re-allow a second instance).
+ * Returns false when another instance holds the lock; true when this instance owns it —
+ * or when the lock file cannot be created at all (an infra failure must not make the app
+ * unlaunchable).
  */
 private fun acquireSingleInstanceLock(): Boolean {
     val lockFile = Path.of(System.getProperty("user.home"), APP_STATE_DIR, "app.lock")
@@ -326,12 +483,82 @@ private fun acquireSingleInstanceLock(): Boolean {
     val lock = runCatching { channel.tryLock() }.getOrNull()
     if (lock == null) {
         runCatching { channel.close() }
+        runCatching { pingRunningInstance() }
         println("Surge Media is already running — closing this launch.")
         return false
     }
     InstanceLock.channel = channel
     InstanceLock.lock = lock
     return true
+}
+
+/**
+ * The "show yourself" signal: one UDP datagram to the loopback port — fire-and-forget, no
+ * response to wait for, and the second process exits right after. Loopback-only, so no
+ * external traffic and no macOS firewall prompt. A ping racing the first instance's
+ * startup (before [startSurfaceListener] binds) is dropped — UDP semantics; the user
+ * simply re-launches.
+ */
+private fun pingRunningInstance() {
+    DatagramSocket().use { socket ->
+        val payload = SINGLE_INSTANCE_PAYLOAD.toByteArray(Charsets.UTF_8)
+        socket.send(
+            DatagramPacket(
+                payload,
+                payload.size,
+                InetAddress.getLoopbackAddress(),
+                SINGLE_INSTANCE_PORT,
+            ),
+        )
+    }
+}
+
+/** The [pingRunningInstance] payload the listener validates against loopback noise. */
+private const val SINGLE_INSTANCE_PAYLOAD = "surge-show"
+
+/**
+ * Loopback port the first instance binds for second-launch surfacing (D5). High,
+ * unregistered; a collision is not fatal — [startSurfaceListener] logs and the app runs
+ * without surfacing (the old lock-only behaviour).
+ */
+private const val SINGLE_INSTANCE_PORT = 51766
+
+/**
+ * Closure that brings the window forward, registered by the Window content once it
+ * composes (un-minimize + raise). Held in an AtomicReference because the datagram
+ * listener thread reads it from outside the composition.
+ */
+private val surfaceRequest = AtomicReference<(() -> Unit)?>(null)
+
+/**
+ * Second-launch surfacing (D5): binds the loopback [SINGLE_INSTANCE_PORT] and, on each
+ * valid [SINGLE_INSTANCE_PAYLOAD] datagram, runs the registered [surfaceRequest] on the
+ * AWT event thread (window operations are EDT-only). The bind failing (port taken by
+ * another app) is degraded, not fatal: logged, and the app runs without surfacing.
+ * A ping arriving before the window composes finds no closure registered and is dropped.
+ */
+private fun startSurfaceListener() {
+    val socket = runCatching {
+        DatagramSocket(SINGLE_INSTANCE_PORT, InetAddress.getLoopbackAddress())
+    }.getOrNull() ?: run {
+        SurgeLog.warn("single-instance", "cannot bind the loopback surface port $SINGLE_INSTANCE_PORT — second launches cannot surface this window")
+        return
+    }
+    thread(start = true, isDaemon = true, name = "single-instance-surface") {
+        val buffer = ByteArray(64)
+        val packet = DatagramPacket(buffer, buffer.size)
+        while (true) {
+            // Socket closed (process exiting — the thread is a daemon) → end the loop.
+            val matched = runCatching {
+                socket.receive(packet)
+                String(packet.data, 0, packet.length, Charsets.UTF_8) == SINGLE_INSTANCE_PAYLOAD
+            }.getOrElse { break }
+            if (!matched) continue
+            surfaceRequest.get()?.let { request ->
+                SwingUtilities.invokeLater { runCatching { request() } }
+            }
+        }
+    }
 }
 
 /** Pins the single-instance FileLock so neither GC nor finalization can release it mid-run. */
@@ -401,6 +628,65 @@ private fun installLogSink() {
 
 /** State directory under the user home (the session/settings stores live here too). */
 private const val APP_STATE_DIR = ".surgemusic"
+
+/**
+ * Window size floor (D5): the shell's CompactBreakpoint is 700dp — a window that narrow
+ * sits at the medium tier (NavigationRail), so the minimum keeps the bottom-bar tier from
+ * ever appearing on desktop while leaving the rail layout intact. Height is unconstrained
+ * by the shell; 480dp fits the search field, the filter bars and a usable results list.
+ */
+private val MIN_WINDOW_WIDTH = 700.dp
+private val MIN_WINDOW_HEIGHT = 480.dp
+
+/** First-launch geometry (D5) — the pre-D5 1080×720, still centered. */
+private val DEFAULT_WINDOW_WIDTH = 1080.dp
+private val DEFAULT_WINDOW_HEIGHT = 720.dp
+
+/** Debounce for the continuous geometry persistence (D5): coalesces live resize/drag. */
+private const val WINDOW_SAVE_DEBOUNCE_MS = 300L
+
+/**
+ * Slack (dp treated as px) around the screen bounds in the restored-position visibility
+ * check — a window parked half-off one monitor stays trusted; one from an unplugged
+ * monitor (fully outside every screen) falls back to centered.
+ */
+private const val OFFSCREEN_TOLERANCE_PX = 64f
+
+/**
+ * Restored window geometry (D5): [DesktopWindowStateStore.load] with the app-side
+ * sanitization the file-format store deliberately does not do — clamp the size up to the
+ * minimum, and drop a position no screen can show (monitor unplugged since the last run:
+ * restoring it would put the window where the user cannot reach it). Never null —
+ * missing/corrupt data degrades to the centered defaults.
+ */
+private fun restoredWindowGeometry(store: DesktopWindowStateStore): WindowSnapshot {
+    val defaults = WindowSnapshot(DEFAULT_WINDOW_WIDTH.value, DEFAULT_WINDOW_HEIGHT.value, null, null, false)
+    val loaded = runCatching { store.load() }.getOrNull() ?: return defaults
+    val width = loaded.widthDp.coerceAtLeast(MIN_WINDOW_WIDTH.value)
+    val height = loaded.heightDp.coerceAtLeast(MIN_WINDOW_HEIGHT.value)
+    val positioned = loaded.xDp != null && loaded.yDp != null && positionVisible(loaded)
+    return WindowSnapshot(width, height, loaded.xDp.takeIf { positioned }, loaded.yDp.takeIf { positioned }, loaded.maximized)
+}
+
+/**
+ * Does [snapshot]'s floating rect intersect any current screen? dp values treated as
+ * pixels ([OFFSCREEN_TOLERANCE_PX] slack) — exact at 1x density, approximate at 2x, but
+ * the question it answers ("is this grossly off every display?") survives the scaling.
+ * No display info at all → trust the file.
+ */
+private fun positionVisible(snapshot: WindowSnapshot): Boolean {
+    val x = snapshot.xDp ?: return false
+    val y = snapshot.yDp ?: return false
+    return runCatching {
+        GraphicsEnvironment.getLocalGraphicsEnvironment().screenDevices.any { screen ->
+            val bounds = screen.defaultConfiguration.bounds
+            x < bounds.maxX + OFFSCREEN_TOLERANCE_PX &&
+                x + snapshot.widthDp > bounds.minX - OFFSCREEN_TOLERANCE_PX &&
+                y < bounds.maxY + OFFSCREEN_TOLERANCE_PX &&
+                y + snapshot.heightDp > bounds.minY - OFFSCREEN_TOLERANCE_PX
+        }
+    }.getOrDefault(true)
+}
 
 /** Log-file size cap (~1 MB) — the file is deleted + recreated once it exceeds this. */
 private const val LOG_CAP_BYTES = 1_000_000L

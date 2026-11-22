@@ -63,6 +63,7 @@ import com.surgemusic.app.ui.strings.AppStrings
 import com.surgemusic.app.ui.strings.LocalStrings
 import com.surgemusic.app.ui.strings.stringsFor
 import com.surgemusic.core.model.SearchResultRow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
 /** Nav tabs; navigation is plain state (no navigation library this phase). */
@@ -158,7 +159,21 @@ private val ListDetailBreakpoint = 840.dp
  * [windowTopInset] is the strip the shell leaves free at the top of the window: on macOS
  * the native title bar is an overlay (see `MacWindowChrome`), so that strip is where the
  * traffic lights live and it is painted in the theme background. It is 0 everywhere else.
+ *
+ * [focusSearchTick] is the desktop focus-search shortcut (quality pass D5): Main.kt bumps
+ * it on Cmd/Ctrl+K (window-level key handler) and this shell switches to the Search tab —
+ * focusing the query field itself is a follow-up (it needs a focus requester plumbed
+ * through [SearchScreen], which is another workstream's file). [backTick] is the desktop
+ * Escape-as-back key: this shell routes it through its own back state — dismiss the login
+ * overlay first (it outranks details, mirroring the back-handler composition order),
+ * close the details drill-down next, nothing at the top level. Android passes neither and
+ * gets the no-op defaults.
  */
+
+/** No-op ticks for callers without the desktop window shortcuts (androidMain). */
+private val NoSearchFocusTick: StateFlow<Int> = MutableStateFlow(0)
+private val NoBackTick: StateFlow<Int> = MutableStateFlow(0)
+
 @Composable
 fun App(
     searchViewModel: SearchViewModel,
@@ -170,6 +185,8 @@ fun App(
     loginOverlay: @Composable (onFinished: (Boolean) -> Unit) -> Unit,
     localeTick: StateFlow<Int>,
     windowTopInset: Dp = 0.dp,
+    focusSearchTick: StateFlow<Int> = NoSearchFocusTick,
+    backTick: StateFlow<Int> = NoBackTick,
 ) {
     // Navigation state as saveable (quality pass D1): the manifest declares no
     // configChanges, so a rotation / dark-mode / font-scale change recreates the activity
@@ -248,6 +265,28 @@ fun App(
     // a recreation restored [selectedRow], where no open/close ever ran (quality pass D1).
     LaunchedEffect(selectedRow?.topicId) {
         downloadFlow.showTopic(selectedRow?.topicId)
+    }
+
+    // Focus-search shortcut (desktop, quality pass D5): each Cmd/Ctrl+K from Main.kt's
+    // window-level key handler lands here as a tick and lands the shell on the Search tab.
+    // Idempotent when already there; the open details selection survives (Gmail-style).
+    LaunchedEffect(focusSearchTick) {
+        focusSearchTick.collect { currentTab = AppTab.Search }
+    }
+
+    // Escape as back (desktop, quality pass D5): each Escape from Main.kt's window-level
+    // key handler lands here. Order mirrors the back-handler composition contract: the
+    // login overlay outranks the details drill-down (App renders login's handler last on
+    // Android), and at the top level back does nothing. An Escape typed while a dialog
+    // (file chooser, quit confirm) is up never reaches the window — dialogs are separate
+    // windows that dismiss on their own Escape.
+    LaunchedEffect(backTick) {
+        backTick.collect {
+            when {
+                showLogin -> showLogin = false
+                selectedRow != null -> closeDetails()
+            }
+        }
     }
 
     SurgeMediaTheme(themeMode = themeMode) {
