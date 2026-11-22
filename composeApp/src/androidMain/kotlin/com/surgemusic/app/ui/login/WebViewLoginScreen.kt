@@ -27,17 +27,15 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.surgemusic.app.AppContainer
 import com.surgemusic.app.ui.components.SurgeTextButton
 import com.surgemusic.app.ui.strings.LocalStrings
-
-private const val LOGIN_URL = "https://rutracker.org/forum/login.php"
-// Must be a /forum/ URL: rutracker's bb_session cookie is path-scoped to /forum/,
-// and getCookie() only returns cookies whose path matches the query URL's path.
-private const val COOKIE_URL = "https://rutracker.org/forum/"
+import com.surgemusic.core.tracker.jvm.RutrackerClient
 
 /**
  * In-app WebView login (spec §4 "Cloudflare reality"): the user types their rutracker
  * credentials into the real page — Cloudflare and any captcha are solved by the real
- * browser engine. On each page load the cookie jar for `https://rutracker.org` is checked;
- * once it holds both `bb_session=` and `cf_clearance=` the session is saved via
+ * browser engine. The login URL follows the configured mirror, same as the tracker
+ * client (blank mirror setting = rutracker default). On each page load the cookie jar
+ * for the mirror base is checked; once it holds both `bb_session=` and `cf_clearance=`
+ * the session is saved via
  * [AppContainer.sessionStore] and [onFinished](true) fires. "Cancel" fires [onFinished](false).
  *
  * Runs edge-to-edge (Task 4): it renders inside the Scaffold body, whose content keeps the
@@ -84,6 +82,16 @@ fun WebViewLoginScreen(onFinished: (Boolean) -> Unit) {
                     .padding(16.dp)
                     .border(1.dp, MaterialTheme.colorScheme.outline),
                 factory = { context ->
+                    // Login follows the mirror setting, same as the tracker client and the
+                    // desktop login. Read at factory time: the login screen is short-lived
+                    // and the mirror cannot change while the WebView is up.
+                    val base = AppContainer.settings.mirror.value.trim()
+                        .ifBlank { RutrackerClient.DEFAULT_BASE_URL }
+                        .trimEnd('/')
+                    val loginUrl = "$base/forum/login.php"
+                    // Must be a /forum/ URL: the bb_session cookie is path-scoped to /forum/,
+                    // and getCookie() only returns cookies whose path matches the query URL's path.
+                    val cookieUrl = "$base/forum/"
                     WebView(context).apply {
                         layoutParams = ViewGroup.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -98,7 +106,7 @@ fun WebViewLoginScreen(onFinished: (Boolean) -> Unit) {
                         webViewClient = object : WebViewClient() {
                             override fun onPageFinished(view: WebView, url: String?) {
                                 if (finished) return
-                                val cookies = CookieManager.getInstance().getCookie(COOKIE_URL) ?: return
+                                val cookies = CookieManager.getInstance().getCookie(cookieUrl) ?: return
                                 // bb_session proves login. cf_clearance is only present when
                                 // Cloudflare actually challenged this WebView — demand it only as
                                 // a bonus, never as a requirement (an unchallenged session works).
@@ -114,7 +122,7 @@ fun WebViewLoginScreen(onFinished: (Boolean) -> Unit) {
                         // this screen before the user ever sees the login form. Always start from
                         // a clean (logged-out) jar.
                         cookieManager.removeSessionCookies(null)
-                        cookieManager.removeAllCookies { loadUrl(LOGIN_URL) }
+                        cookieManager.removeAllCookies { loadUrl(loginUrl) }
                     }
                 },
                 onRelease = { it.destroy() },
