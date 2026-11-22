@@ -4,6 +4,7 @@ import com.surgemusic.app.VideoLibraryParent
 import com.surgemusic.app.settings.DesktopSettingsStore
 import com.surgemusic.app.settings.SettingKeys
 import com.surgemusic.core.downloads.DownloadItem
+import com.surgemusic.core.downloads.MediaExtensions
 import java.io.File
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
@@ -37,13 +38,6 @@ import kotlinx.coroutines.withContext
  * `Result.failure` for DownloadManager to render on the item.
  */
 class DesktopFinalizer(private val settings: DesktopSettingsStore) {
-
-    /** Same extension sets as androidMain's `MediaFiles` — kept in sync (it is androidModule-internal). */
-    private val audioExt = setOf("flac", "mp3", "ogg", "oga", "wav", "m4a", "aac", "ape", "wv", "opus")
-    private val imageExt = setOf("jpg", "jpeg", "png", "webp")
-    private val videoExt = setOf(
-        "mkv", "mp4", "m4v", "webm", "avi", "mov", "ts", "m2ts", "mpg", "mpeg", "vob", "wmv", "flv", "3gp",
-    )
 
     /** Destination root for finished audio (+cover art); the custom folder or the built-in default. */
     private fun musicRoot(): Path = root(settings.musicFolder.value, "Music")
@@ -157,8 +151,8 @@ class DesktopFinalizer(private val settings: DesktopSettingsStore) {
     private fun classify(name: String): Kind? {
         val ext = name.substringAfterLast('.', "").lowercase()
         return when {
-            ext in audioExt || ext in imageExt -> Kind.AUDIO_IMAGE
-            ext in videoExt -> Kind.VIDEO
+            ext in MediaExtensions.AUDIO || ext in MediaExtensions.IMAGE -> Kind.AUDIO_IMAGE
+            ext in MediaExtensions.VIDEO -> Kind.VIDEO
             else -> null
         }
     }

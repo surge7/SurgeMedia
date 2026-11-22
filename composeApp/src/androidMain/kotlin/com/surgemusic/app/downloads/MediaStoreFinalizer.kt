@@ -8,6 +8,7 @@ import androidx.documentfile.provider.DocumentFile
 import com.surgemusic.app.settings.SettingKeys
 import com.surgemusic.app.settings.SettingsStore
 import com.surgemusic.core.downloads.DownloadItem
+import com.surgemusic.core.downloads.MediaExtensions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -18,11 +19,9 @@ import java.io.File
  * (plan Task 8 Step 2).
  */
 internal object MediaFiles {
-    val audioExt = setOf("flac", "mp3", "ogg", "oga", "wav", "m4a", "aac", "ape", "wv", "opus")
-    val imageExt = setOf("jpg", "jpeg", "png", "webp")
-    val videoExt = setOf(
-        "mkv", "mp4", "m4v", "webm", "avi", "mov", "ts", "m2ts", "mpg", "mpeg", "vob", "wmv", "flv", "3gp",
-    )
+    val audioExt = MediaExtensions.AUDIO
+    val imageExt = MediaExtensions.IMAGE
+    val videoExt = MediaExtensions.VIDEO
 
     const val KIND_AUDIO = "audio"
     const val KIND_IMAGE = "image"

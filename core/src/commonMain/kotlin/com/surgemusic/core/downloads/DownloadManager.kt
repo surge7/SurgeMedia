@@ -136,12 +136,6 @@ class DownloadManager(
      */
     private val terminalOrder = MutableStateFlow<List<String>>(emptyList())
 
-    private val activeStates =
-        setOf(DownloadState.QUEUED, DownloadState.DOWNLOADING, DownloadState.PAUSED)
-
-    private val terminalStates =
-        setOf(DownloadState.DONE, DownloadState.FAILED, DownloadState.CANCELLED)
-
     init {
         scope.launch {
             // Per-event isolation: one throwing handler costs a log line, not the
@@ -166,7 +160,7 @@ class DownloadManager(
                 val terminalRestored = mutableListOf<DownloadItem>()
                 for (entry in entries) {
                     val restoredState = DownloadState.entries.firstOrNull { it.name == entry.state }
-                    if (restoredState != null && restoredState in terminalStates) {
+                    if (restoredState != null && restoredState in DownloadStates.TERMINAL) {
                         // terminal history: state/size/note restored verbatim, no
                         // engine/staging revival (no staged start, no start, no pump
                         // eligibility); torrent bytes are not persisted for these
@@ -256,7 +250,7 @@ class DownloadManager(
         wantedFileIndices: Set<Int> = emptySet(),
     ) {
         val existing = _items.value.firstOrNull { it.request.id == request.id }
-        if (existing != null && existing.state !in terminalStates) return
+        if (existing != null && existing.state !in DownloadStates.TERMINAL) return
         // Metadata-only parse (a few ms even for a discography); kept synchronous so the
         // staged files are always ready for the chooser by the time the item is visible.
         val files = runCatching { engine.parseFiles(torrentBytes) }.getOrDefault(emptyList())
@@ -269,7 +263,7 @@ class DownloadManager(
             // Re-check inside the atomic update: the pre-check above runs on a snapshot,
             // so two concurrent same-id enqueues could both pass it and both append.
             val current = list.firstOrNull { it.request.id == request.id }
-            if (current != null && current.state !in terminalStates) return@update list
+            if (current != null && current.state !in DownloadStates.TERMINAL) return@update list
             changed = true
             if (current != null) {
                 reEnqueued = true
@@ -456,7 +450,7 @@ class DownloadManager(
      *   it running behind a CANCELLED item.
      */
     fun cancel(id: String) {
-        val cancelled = mutateIf(id, guard = { it.state in activeStates }) {
+        val cancelled = mutateIf(id, guard = { it.state in DownloadStates.ACTIVE }) {
             it.copy(state = DownloadState.CANCELLED)
         }
         if (cancelled) {
@@ -498,15 +492,15 @@ class DownloadManager(
      */
     fun remove(id: String) {
         val current = _items.value.firstOrNull { it.request.id == id } ?: return
-        if (current.state in activeStates) {
-            val cancelled = mutateIf(id, guard = { it.state in activeStates }) {
+        if (current.state in DownloadStates.ACTIVE) {
+            val cancelled = mutateIf(id, guard = { it.state in DownloadStates.ACTIVE }) {
                 it.copy(state = DownloadState.CANCELLED)
             }
             if (cancelled) {
                 cancelEngineUnderLock(id)
                 pump()
             }
-        } else if (current.state in terminalStates) {
+        } else if (current.state in DownloadStates.TERMINAL) {
             engine.cancel(id)
         }
         _items.update { list -> list.filterNot { it.request.id == id } }
@@ -521,7 +515,7 @@ class DownloadManager(
      */
     fun clearCompleted() {
         val terminal = _items.value
-            .filter { it.state in terminalStates }
+            .filter { it.state in DownloadStates.TERMINAL }
             .mapTo(mutableSetOf()) { it.request.id }
         if (terminal.isEmpty()) return
         terminal.forEach { engine.cancel(it) }
@@ -710,7 +704,7 @@ class DownloadManager(
             }
 
             is EngineEvent.Failed -> {
-                val failed = mutateIf(event.id, guard = { it.state in activeStates }) {
+                val failed = mutateIf(event.id, guard = { it.state in DownloadStates.ACTIVE }) {
                     it.copy(state = DownloadState.FAILED, error = event.message)
                 }
                 if (failed) {
@@ -736,7 +730,7 @@ class DownloadManager(
     private suspend fun teardownEngine(id: String, generation: Int?) {
         lockFor(id).withLock {
             val item = _items.value.firstOrNull { it.request.id == id } ?: return@withLock
-            if (item.state in terminalStates && generations.value[id] == generation) engine.cancel(id)
+            if (item.state in DownloadStates.TERMINAL && generations.value[id] == generation) engine.cancel(id)
         }
     }
 
@@ -782,7 +776,7 @@ class DownloadManager(
         val terminal = mutableListOf<PersistedDownload>()
         for (item in _items.value) {
             val start = stagedNow[item.request.id]
-            if (item.state in terminalStates) {
+            if (item.state in DownloadStates.TERMINAL) {
                 terminal += PersistedDownload(
                     id = item.request.id,
                     topicId = item.request.topicId,
