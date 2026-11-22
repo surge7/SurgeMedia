@@ -26,15 +26,15 @@ Requires JDK 21.
 
 Build and install the debug APK:
 
-    ./gradlew :composeApp:assembleDebug
-    adb install -r composeApp/build/outputs/apk/debug/composeApp-debug.apk
+    ./gradlew :app-android:assembleDebug
+    adb install -r app-android/build/outputs/apk/debug/app-android-debug.apk
 
 **Release build** (store-signed; without the env vars it falls back to the debug
 keystore — testing only):
 
     export SURGEMUSIC_KEYSTORE_PATH=… SURGEMUSIC_KEYSTORE_PASSWORD=… \
            SURGEMUSIC_KEY_ALIAS=… SURGEMUSIC_KEY_PASSWORD=…
-    ./gradlew :composeApp:assembleRelease
+    ./gradlew :app-android:assembleRelease
 
 Publishing to GitHub / GitVerse / RuStore: [`docs/PUBLISHING.md`](docs/PUBLISHING.md).
 Privacy policy (EN/RU): [`docs/PRIVACY.md`](docs/PRIVACY.md). License: MIT.

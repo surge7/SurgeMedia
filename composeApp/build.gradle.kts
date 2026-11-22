@@ -11,7 +11,9 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.jetbrains.compose.desktop.application.dsl.TargetFormat
 
 plugins {
-    alias(libs.plugins.android.application)
+    // Library, not application: application+KMP in one module is the deprecated path AGP
+    // 9 warns about (and AGP 10 removes) — the launcher APK lives in :app-android now.
+    alias(libs.plugins.android.library)
     alias(libs.plugins.kotlin.multiplatform)
     alias(libs.plugins.kotlin.plugin.compose)
     alias(libs.plugins.compose.multiplatform)
@@ -207,48 +209,13 @@ tasks.matching { it.name == "packageDmg" }.configureEach {
     }
 }
 
+// Library concerns only: the application block (id, version, signing, buildTypes,
+// packaging, lint) moved to :app-android — same values, one source of truth there.
+// minSdk is kept here matching :core's library block: it floors this module's own
+// lint checks and keeps the merged APK honest about the code's API floor.
 android {
     namespace = "com.surgemusic.app"
     compileSdk = 37
-    defaultConfig {
-        applicationId = "com.surgemusic.app"
-        minSdk = 29
-        targetSdk = 35
-        versionCode = 7
-        versionName = "0.5.0"
-    }
-    // Env-driven release signing: when all four SURGEMUSIC_* vars are present (store
-    // upload, CI secret), releases are signed with the real keystore.
-    val env = System.getenv()
-    val hasReleaseKeystore = env.containsKey("SURGEMUSIC_KEYSTORE_PATH") &&
-        env.containsKey("SURGEMUSIC_KEYSTORE_PASSWORD") &&
-        env.containsKey("SURGEMUSIC_KEY_ALIAS") &&
-        env.containsKey("SURGEMUSIC_KEY_PASSWORD")
-    signingConfigs {
-        if (hasReleaseKeystore) {
-            create("release") {
-                storeFile = file(env["SURGEMUSIC_KEYSTORE_PATH"] ?: "")
-                storePassword = env["SURGEMUSIC_KEYSTORE_PASSWORD"]
-                keyAlias = env["SURGEMUSIC_KEY_ALIAS"]
-                keyPassword = env["SURGEMUSIC_KEY_PASSWORD"]
-            }
-        }
-    }
-    buildTypes {
-        release {
-            // Minification is off: R8 + jlibtorrent/JNI keep rules are unverified; revisit before enabling.
-            isMinifyEnabled = false
-            // Without the env vars, fall back to the debug keystore — local/CI release
-            // builds then produce a debug-signed APK (fine for testing; never for store upload).
-            signingConfig = if (hasReleaseKeystore) signingConfigs.getByName("release")
-            else signingConfigs.getByName("debug")
-        }
-    }
+    defaultConfig { minSdk = 29 }
     buildFeatures { compose = true }
-    packaging { resources.excludes += "/META-INF/{AL2.0,LGPL2.1}" }
-    // lintVital must not block store packaging during 0.x; run :composeApp:lint explicitly when needed.
-    lint {
-        checkReleaseBuilds = false
-        abortOnError = false
-    }
 }

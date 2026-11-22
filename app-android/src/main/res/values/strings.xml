@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Brand name — same in every locale; translatable=false keeps lint's
+         MissingTranslation check quiet without a values-ru copy. -->
+    <string name="app_name" translatable="false">Surge Media</string>
+</resources>

@@ -21,4 +21,4 @@ dependencyResolutionManagement {
     }
 }
 rootProject.name = "SurgeMusic"
-include(":core", ":cli", ":composeApp")
+include(":core", ":cli", ":composeApp", ":app-android")
