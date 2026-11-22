@@ -25,6 +25,7 @@ import com.surgemusic.app.ui.library.LibraryViewModel
 import com.surgemusic.app.ui.settings.SettingsViewModel
 import com.surgemusic.core.downloads.DownloadManager
 import com.surgemusic.core.downloads.DownloadState
+import com.surgemusic.core.downloads.DownloadStates
 import com.surgemusic.core.downloads.PreparedTorrent
 import com.surgemusic.core.engine.TorrentEngine
 import com.surgemusic.core.engine.jvm.JLibTorrentEngine
@@ -35,8 +36,13 @@ import com.surgemusic.core.tracker.jvm.RutrackerClient
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 
 /**
  * Manual DI: lazy singletons shared by all screens, with the platform-agnostic members
@@ -263,19 +269,52 @@ actual object AppContainer {
     }
 
     /**
+     * Container scope for fire-and-forget waiters (see [startDownloadService]):
+     * SupervisorJob + Default — one waiter's failure never cancels the others.
+     */
+    private val waiterScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    /**
      * Foreground start; called from MainActivity.onResume (app is in the foreground)
-     * and after each enqueue. Quota gate: with only the 15-minute dataSync margin left
-     * the FGS is NOT started — Android 15 would otherwise run it into the 6h timeout
-     * and force-stop the app mid-write. Items stay QUEUED/PAUSED with the quota reason
-     * ([pauseForQuota]); they run while the app is foregrounded ([resumeQuotaPaused])
-     * and the FGS comes back once the 24h window rolls over (next call with budget).
+     * and after each enqueue. Starts ONLY when the restored queue actually needs the
+     * service ([DownloadStates.needsService]) — an idle queue no longer pays a
+     * start/stop FGS cycle on every app open. While the manager's queue restore is
+     * still in flight (`items` may not reflect the persisted queue yet) the check is
+     * deferred to a waiter on [waiterScope] that re-runs once `restoreCompleted` flips;
+     * the waiter CONTAINS its start (runCatching + Log.w) — the app may have been
+     * backgrounded mid-restore, and on API 31+ the then-throwing
+     * ForegroundServiceStartNotAllowedException would otherwise kill the process
+     * (uncaught on this scope). The next foregrounded onResume re-attempts the start;
+     * the direct path below stays unguarded so a real failure there stays visible.
+     * Quota gate: with only the 15-minute dataSync margin left the FGS is NOT started —
+     * Android 15 would otherwise run it into the 6h timeout and force-stop the app
+     * mid-write. Items stay QUEUED/PAUSED with the quota reason ([pauseForQuota]); they
+     * run while the app is foregrounded ([resumeQuotaPaused]) and the FGS comes back
+     * once the 24h window rolls over (next call with budget).
      */
     fun startDownloadService() {
         if (dataSyncQuota.shouldPause()) {
             Log.i(TAG, "dataSync quota spent (remaining=${dataSyncQuota.remainingMs()} ms) — FGS withheld")
             return
         }
-        appContext.startForegroundService(Intent(appContext, DownloadService::class.java))
+        if (!downloadManager.restoreCompleted.value) {
+            waiterScope.launch {
+                downloadManager.restoreCompleted.first { it }
+                // contained (see KDoc): a backgrounded app mid-restore makes
+                // startForegroundService throw on API 31+, uncaught → process death
+                runCatching { startServiceIfQueueNeedsIt() }
+                    .onFailure { t -> Log.w(TAG, "restore waiter: FGS start refused", t) }
+            }
+            return
+        }
+        startServiceIfQueueNeedsIt()
+    }
+
+    /** Restored-queue check behind [startDownloadService]: start iff the FGS is needed. */
+    private fun startServiceIfQueueNeedsIt() {
+        if (DownloadStates.needsService(downloadManager.items.value)) {
+            appContext.startForegroundService(Intent(appContext, DownloadService::class.java))
+        }
     }
 
     /**
