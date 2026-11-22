@@ -63,6 +63,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
+import com.surgemusic.app.isTouchPlatform
 import com.surgemusic.app.ui.strings.LocalStrings
 import com.surgemusic.app.ui.theme.surgeControlBorder
 
@@ -77,6 +78,19 @@ private val MediumRound = RoundedCornerShape(10.dp)
 /** Hover/press wash alphas over a primitive's accent — the resting primary wash is 12%. */
 private const val HoverWashAlpha = 0.12f
 private const val PressedWashAlpha = 0.20f
+
+/**
+ * Minimum interactive target (audit C4): Material's 48dp class on touch platforms; on
+ * pointer-driven desktops the layout stays dense but keeps the WCAG 2.5.8 24px floor.
+ * The bare-label [SurgeTextButton] previously targeted only its 13sp text line (~17dp).
+ */
+private val MinInteractiveSize: Dp = if (isTouchPlatform()) 48.dp else 24.dp
+
+/** Minimum height for the filled [SurgeButton]: 48dp on touch, the established 36dp on desktop. */
+private val MinButtonHeight: Dp = if (isTouchPlatform()) 48.dp else 36.dp
+
+/** Extra horizontal padding so short labels reach a ~48dp-wide touch target. */
+private val TouchTargetPadding = 8.dp
 
 /** Soft outline glow: three concentric [Stroke] passes fading outward from [shape]'s edge. */
 fun Modifier.surgeGlow(
@@ -193,7 +207,7 @@ fun SurgeButton(
                 role = Role.Button,
                 onClick = onClick,
             )
-            .heightIn(min = 36.dp)
+            .heightIn(min = MinButtonHeight)
             .padding(horizontal = 16.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -206,9 +220,12 @@ fun SurgeButton(
 }
 
 /**
- * Label-style text button tinted [tint]; dims when disabled. Hover/press paint a small
- * wash chip behind the bare label (rounded to `shapes.small`) and keyboard focus adds the
- * control-boundary ring — both drawn without padding so layout stays untouched.
+ * Label-style text button tinted [tint]; dims when disabled. The hit target is at least
+ * [MinInteractiveSize] tall (audit C4 — it used to be just the 13sp text line); on touch
+ * platforms short labels also get horizontal padding so the target reaches ~48dp wide,
+ * while desktop keeps its dense label-sized footprint. Hover/press paint a wash and
+ * keyboard focus adds the control-boundary ring over the whole target, rounded to
+ * `shapes.small`.
  */
 @Composable
 fun SurgeTextButton(
@@ -222,21 +239,27 @@ fun SurgeTextButton(
     val pressed by interactionSource.collectIsPressedAsState()
     val hovered by interactionSource.collectIsHoveredAsState()
     val focused by interactionSource.collectIsFocusedAsState()
-    Text(
-        text = text,
-        style = MaterialTheme.typography.labelLarge,
-        color = tint.copy(alpha = if (enabled) 1f else 0.4f),
+    Box(
         modifier = modifier
-            .surgeStateWash(hovered = hovered, pressed = pressed, color = tint, shape = MaterialTheme.shapes.small)
-            .surgeFocusRing(focused = focused, color = MaterialTheme.colorScheme.surgeControlBorder, shape = MaterialTheme.shapes.small)
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
                 enabled = enabled,
                 role = Role.Button,
                 onClick = onClick,
-            ),
-    )
+            )
+            .heightIn(min = MinInteractiveSize)
+            .surgeStateWash(hovered = hovered, pressed = pressed, color = tint, shape = MaterialTheme.shapes.small)
+            .surgeFocusRing(focused = focused, color = MaterialTheme.colorScheme.surgeControlBorder, shape = MaterialTheme.shapes.small)
+            .then(if (isTouchPlatform()) Modifier.padding(horizontal = TouchTargetPadding) else Modifier),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelLarge,
+            color = tint.copy(alpha = if (enabled) 1f else 0.4f),
+        )
+    }
 }
 
 /** Outlined text field with primary focus border, dim outline rest state and transparent container. */
@@ -383,6 +406,7 @@ fun <T> SurgeSegmentedControl(
                     // `this.` because the control's own `selected` parameter shadows the
                     // semantics property inside the lambda.
                     .semantics { this.selected = isSelected }
+                    .heightIn(min = MinInteractiveSize)
                     .padding(vertical = 10.dp),
                 contentAlignment = Alignment.Center,
             ) {

@@ -1,5 +1,6 @@
 package com.surgemusic.app.ui.downloads
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -13,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -226,11 +228,11 @@ fun DownloadsScreen(
             ) {
                 Spacer(Modifier.weight(1f))
                 SurgeTextButton(text = strings.clearHistory, onClick = viewModel::clearCompleted)
+                DestructiveActionGap()
                 SurgeTextButton(
                     text = strings.deleteAllFiles,
                     onClick = { showDeleteAll = true },
                     tint = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.padding(start = 16.dp),
                 )
             }
 
@@ -347,19 +349,13 @@ private fun DownloadCard(
         ) {
             SurgeChip(text = statusText(item.state, strings), color = statusColor(item.state))
             Spacer(Modifier.weight(1f))
+            // Ordinary actions first, destructive (error-tinted) last behind a hairline gap
+            // (audit C4) so Cancel/Delete files can't be mis-tapped from the benign cluster.
             if (item.state == DownloadState.DOWNLOADING) {
                 SurgeTextButton(text = strings.pause, onClick = onPause)
             }
             if (item.state == DownloadState.PAUSED) {
                 SurgeTextButton(text = strings.resume, onClick = onResume)
-            }
-            if (active) {
-                SurgeTextButton(
-                    text = strings.cancel,
-                    onClick = onCancel,
-                    tint = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.padding(start = 8.dp),
-                )
             }
             onAddFiles?.let { addFiles ->
                 SurgeTextButton(
@@ -375,12 +371,20 @@ private fun DownloadCard(
                     modifier = Modifier.padding(start = 8.dp),
                 )
             }
+            if (active) {
+                DestructiveActionGap()
+                SurgeTextButton(
+                    text = strings.cancel,
+                    onClick = onCancel,
+                    tint = MaterialTheme.colorScheme.error,
+                )
+            }
             if (item.state == DownloadState.DONE) {
+                DestructiveActionGap()
                 SurgeTextButton(
                     text = strings.deleteFiles,
                     onClick = onDeleteFiles,
                     tint = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.padding(start = 8.dp),
                 )
             }
         }
@@ -410,6 +414,22 @@ private fun DownloadCard(
             )
         }
     }
+}
+
+/**
+ * Hairline gap that separates the destructive (error-tinted) actions from the ordinary
+ * ones before them (audit C4): ~8dp of air on each side of a 1dp outline rule, drawn
+ * after the benign cluster and before the destructive one.
+ */
+@Composable
+private fun DestructiveActionGap() {
+    Box(
+        modifier = Modifier
+            .padding(horizontal = 8.dp)
+            .width(1.dp)
+            .height(18.dp)
+            .background(MaterialTheme.colorScheme.outline),
+    )
 }
 
 /** Speed + peers are shown while downloading; else just the byte counters. */

@@ -6,7 +6,7 @@ import androidx.compose.runtime.Composable
 import com.surgemusic.app.ui.theme.SurgeDarkColors
 import com.surgemusic.app.ui.theme.SurgeLightColors
 import com.surgemusic.app.ui.theme.SurgeShapes
-import com.surgemusic.app.ui.theme.SurgeTypography
+import com.surgemusic.app.ui.theme.surgeTypeScale
 
 /**
  * Theme preference (Settings ▸ Appearance): follow the OS, or force the dark / light
@@ -31,7 +31,8 @@ fun ThemeMode.isDark(): Boolean = when (this) {
 
 /**
  * Surge Media design system — dual-scheme "Surge" theme (deep-navy dark / paper-white
- * light) with rounded shapes and a compact type scale.
+ * light) with rounded shapes and a platform-aware type scale (compact on desktop, one
+ * step up on touch — audit C6).
  */
 @Composable
 fun SurgeMediaTheme(
@@ -40,7 +41,7 @@ fun SurgeMediaTheme(
 ) {
     MaterialTheme(
         colorScheme = if (themeMode.isDark()) SurgeDarkColors else SurgeLightColors,
-        typography = SurgeTypography,
+        typography = surgeTypeScale,
         shapes = SurgeShapes,
         content = content,
     )
