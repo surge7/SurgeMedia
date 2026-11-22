@@ -18,6 +18,7 @@ import com.surgemusic.app.ui.downloads.DownloadsViewModel
 import com.surgemusic.app.ui.search.SearchViewModel
 import com.surgemusic.app.ui.library.LibraryViewModel
 import com.surgemusic.app.ui.settings.SettingsViewModel
+import com.surgemusic.app.ui.strings.stringsFor
 import com.surgemusic.core.downloads.DownloadManager
 import com.surgemusic.core.downloads.DownloadState
 import com.surgemusic.core.downloads.PreparedTorrent
@@ -216,8 +217,11 @@ actual object AppContainer {
             validateSession = { validateSession() },
             pickFolder = { isVideo ->
                 withContext(Dispatchers.Main) {
+                    // Outside composition (audit C10: the title used to be hard-coded
+                    // English) — resolve the strings from the language setting directly.
+                    val strings = stringsFor(settings.language.value, systemLanguageIsRussian())
                     DirectoryPicker.pick(
-                        if (isVideo) "Choose video folder" else "Choose music folder",
+                        if (isVideo) strings.chooseVideoFolderTitle else strings.chooseMusicFolderTitle,
                     )
                 }
             },

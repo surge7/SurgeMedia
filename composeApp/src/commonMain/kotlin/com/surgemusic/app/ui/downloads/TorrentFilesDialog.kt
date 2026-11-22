@@ -2,6 +2,9 @@ package com.surgemusic.app.ui.downloads
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -27,11 +30,18 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.surgemusic.app.ui.components.SurgeTextButton
+import com.surgemusic.app.ui.components.surgeFocusRing
+import com.surgemusic.app.ui.components.surgeStateWash
 import com.surgemusic.app.ui.strings.LocalStrings
 import com.surgemusic.app.ui.theme.surgeControlBorder
 import com.surgemusic.core.downloads.TorrentNode
@@ -235,14 +245,36 @@ private fun FolderRowView(
     onToggleExpand: () -> Unit,
     onToggleSelect: () -> Unit,
 ) {
+    val strings = LocalStrings.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val hovered by interactionSource.collectIsHoveredAsState()
+    val focused by interactionSource.collectIsFocusedAsState()
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .padding(start = 14.dp * row.depth)
+            .clip(MaterialTheme.shapes.small)
+            .surgeStateWash(
+                hovered = hovered,
+                pressed = pressed,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                shape = MaterialTheme.shapes.small,
+            )
+            .surgeFocusRing(
+                focused = focused,
+                color = MaterialTheme.colorScheme.surgeControlBorder,
+                shape = MaterialTheme.shapes.small,
+            )
             .clickable(
-                interactionSource = remember { MutableInteractionSource() },
+                interactionSource = interactionSource,
                 indication = null,
+                role = Role.Button,
             ) { onToggleExpand() }
+            // Expand/collapse is announced as a state, not just a bare tappable label.
+            .semantics {
+                stateDescription = if (expanded) strings.disclosureExpanded else strings.disclosureCollapsed
+            }
             .padding(vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -287,14 +319,32 @@ private fun LeafRowView(
     downloadedLabel: String,
     onToggle: (Boolean) -> Unit,
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val hovered by interactionSource.collectIsHoveredAsState()
+    val focused by interactionSource.collectIsFocusedAsState()
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .padding(start = 14.dp * (row.depth + 1))
+            .clip(MaterialTheme.shapes.small)
+            .surgeStateWash(
+                hovered = hovered,
+                pressed = pressed,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                shape = MaterialTheme.shapes.small,
+            )
+            .surgeFocusRing(
+                focused = focused,
+                color = MaterialTheme.colorScheme.surgeControlBorder,
+                shape = MaterialTheme.shapes.small,
+            )
             .clickable(
-                interactionSource = remember { MutableInteractionSource() },
+                interactionSource = interactionSource,
                 indication = null,
+                role = Role.Checkbox,
             ) { if (!locked) onToggle(!checked) }
+            .semantics { selected = checked }
             .padding(vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

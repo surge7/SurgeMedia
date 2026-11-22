@@ -174,12 +174,25 @@ interface AppStrings {
     val kindVideo: String
     val kindBook: String
 
+    /** Kind word when the topic's format could not be parsed (details Format row). */
+    val kindUnknown: String
+
     // Settings
     val sessionHeader: String
     val notLoggedIn: String
     fun loggedInAt(timestamp: String): String
     val logOut: String
     val validate: String
+
+    /** Body of the log-out confirmation dialog (audit C9: log out used to act unconfirmed). */
+    val confirmLogOut: String
+
+    /** State description of an expandable disclosure row that is currently open. */
+    val disclosureExpanded: String
+
+    /** State description of an expandable disclosure row that is currently closed. */
+    val disclosureCollapsed: String
+
     val validationOk: String
     fun sessionCheckFailed(detail: String): String
     val importFailedEmptyCookie: String
@@ -194,12 +207,22 @@ interface AppStrings {
     val languageRussian: String
     val manualImportHeader: String
     val manualImportBody: String
+
+    /** One-line caption shown while the manual-import panel is collapsed (audit C9). */
+    val manualImportCollapsedHint: String
+
     val cookieHeaderLabel: String
     val userAgentLabel: String
     val importButton: String
     val networkHeader: String
+
+    /** The gate is on metered vs. unmetered connectivity — desktop Ethernet is unmetered. */
     val wifiOnlyLabel: String
     val mirrorUrlLabel: String
+
+    /** Caption under the mirror field: blank restores the rutracker default (audit C9). */
+    val mirrorDefaultHint: String
+
     val applyButton: String
     fun concurrentDownloads(n: Int): String
     val aboutHeader: String
@@ -224,6 +247,12 @@ interface AppStrings {
     fun movedFiles(moved: Int, skipped: Int): String
 
     fun moveFailed(detail: String?): String
+
+    /** Title of the desktop (AWT/Swing) folder chooser behind "Music folder ▸ Change". */
+    val chooseMusicFolderTitle: String
+
+    /** Title of the desktop (AWT/Swing) folder chooser behind "Video folder ▸ Change". */
+    val chooseVideoFolderTitle: String
 
     // Torrent file chooser
     val chooseFilesTitle: String
@@ -382,12 +411,16 @@ object EnStrings : AppStrings {
     override val kindAudio = "Audio"
     override val kindVideo = "Video"
     override val kindBook = "Book"
+    override val kindUnknown = "Unknown"
 
     override val sessionHeader = "Session"
     override val notLoggedIn = "Not logged in"
     override fun loggedInAt(timestamp: String) = "Logged in (saved $timestamp)"
     override val logOut = "Log out"
     override val validate = "Validate"
+    override val confirmLogOut = "Log out of rutracker? Searching and downloading will need a new login."
+    override val disclosureExpanded = "Expanded"
+    override val disclosureCollapsed = "Collapsed"
     override val validationOk = "Session OK — test search succeeded."
     override fun sessionCheckFailed(detail: String) = "Session check failed: $detail"
     override val importFailedEmptyCookie = "Import failed: the cookie header is empty."
@@ -406,12 +439,16 @@ object EnStrings : AppStrings {
             "signed in (DevTools → Network → first request → Request Headers). " +
             "Both values must come from the same browser — cf_clearance is bound to the " +
             "User-Agent. Step-by-step guide for each browser: docs/LOGIN.md in the repository."
+    override val manualImportCollapsedHint =
+        "Advanced fallback — paste a Cookie header and User-Agent by hand."
     override val cookieHeaderLabel = "Cookie header"
     override val userAgentLabel = "User-Agent"
     override val importButton = "Import"
     override val networkHeader = "Network"
-    override val wifiOnlyLabel = "Download on Wi-Fi only"
+    override val wifiOnlyLabel = "Download on unmetered networks only (Wi-Fi, Ethernet)"
     override val mirrorUrlLabel = "Mirror URL"
+    override val mirrorDefaultHint =
+        "Any URL is accepted — clear the field to restore the rutracker.org default."
     override val applyButton = "Apply"
     override fun concurrentDownloads(n: Int) = "Concurrent downloads: $n"
     override val aboutHeader = "About"
@@ -429,6 +466,9 @@ object EnStrings : AppStrings {
     override fun movedFiles(moved: Int, skipped: Int) =
         "Moved $moved file(s) to the new folder" + if (skipped > 0) " — skipped $skipped already there" else ""
     override fun moveFailed(detail: String?) = "Could not move the files: ${detail ?: unknownError}"
+
+    override val chooseMusicFolderTitle = "Choose music folder"
+    override val chooseVideoFolderTitle = "Choose video folder"
 
     override val chooseFilesTitle = "Choose files to download"
     override val addFilesTitle = "Add more files to download"
@@ -600,12 +640,16 @@ object RuStrings : AppStrings {
     override val kindAudio = "Аудио"
     override val kindVideo = "Видео"
     override val kindBook = "Книга"
+    override val kindUnknown = "Неизвестно"
 
     override val sessionHeader = "Сессия"
     override val notLoggedIn = "Вход не выполнен"
     override fun loggedInAt(timestamp: String) = "Вход выполнен (сохранён $timestamp)"
     override val logOut = "Выйти"
     override val validate = "Проверить"
+    override val confirmLogOut = "Выйти из rutracker? Для поиска и скачивания потребуется войти заново."
+    override val disclosureExpanded = "Развёрнуто"
+    override val disclosureCollapsed = "Свёрнуто"
     override val validationOk = "Сессия в порядке — пробный поиск прошёл успешно."
     override fun sessionCheckFailed(detail: String) = "Проверка сессии не удалась: $detail"
     override val importFailedEmptyCookie = "Импорт не удался: заголовок Cookie пуст."
@@ -624,12 +668,16 @@ object RuStrings : AppStrings {
             "(DevTools → Network → первый запрос → заголовки запроса). " +
             "Оба значения должны быть из одного и того же браузера: cf_clearance привязан " +
             "к User-Agent. Пошаговая инструкция для каждого браузера — docs/LOGIN.md в репозитории."
+    override val manualImportCollapsedHint =
+        "Запасной вариант для опытных — вставьте заголовок Cookie и User-Agent вручную."
     override val cookieHeaderLabel = "Заголовок Cookie"
     override val userAgentLabel = "User-Agent"
     override val importButton = "Импортировать"
     override val networkHeader = "Сеть"
-    override val wifiOnlyLabel = "Скачивать только по Wi-Fi"
+    override val wifiOnlyLabel = "Скачивать только по сетям без лимита (Wi-Fi, Ethernet)"
     override val mirrorUrlLabel = "URL зеркала"
+    override val mirrorDefaultHint =
+        "Подойдёт любой адрес — очистите поле, чтобы вернуть стандартный rutracker.org."
     override val applyButton = "Применить"
     override fun concurrentDownloads(n: Int) = "Одновременные загрузки: $n"
     override val aboutHeader = "О приложении"
@@ -648,6 +696,9 @@ object RuStrings : AppStrings {
         "Перемещено $moved " + ruPlural(moved, "файл", "файла", "файлов") + " в новую папку" +
             if (skipped > 0) " — пропущено $skipped (уже есть в новой папке)" else ""
     override fun moveFailed(detail: String?) = "Не удалось переместить файлы: ${detail ?: unknownError}"
+
+    override val chooseMusicFolderTitle = "Выберите папку для музыки"
+    override val chooseVideoFolderTitle = "Выберите папку для видео"
 
     override val chooseFilesTitle = "Выберите файлы для загрузки"
     override val addFilesTitle = "Добавьте файлы к загрузке"

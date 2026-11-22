@@ -24,6 +24,28 @@ data class DownloadedRelease(
 }
 
 /**
+ * The kind of library a release (or location) belongs to (audit C10: the Downloaded tab
+ * used to match the raw "Music"/"Movies" platform labels with string equality — the match
+ * now goes through this type). The raw labels are the platform data keys written by the
+ * `DownloadedLibrary` implementations ([kindLabel]); anything unrecognized (desktop paths,
+ * a future kind) maps to [OTHER] and displays as-is.
+ */
+enum class LibraryKind {
+    MUSIC,
+    MOVIES,
+    OTHER;
+
+    companion object {
+        /** Maps a raw platform kind/location label; unknown values become [OTHER]. */
+        fun fromLabel(label: String): LibraryKind = when (label) {
+            "Music" -> MUSIC
+            "Movies" -> MOVIES
+            else -> OTHER
+        }
+    }
+}
+
+/**
  * Platform seam for the Downloaded tab: what the app has already finalized onto the
  * device, independent of the transfer history ([core DownloadManager] items are
  * in-memory and vanish on restart — this is the always-available control surface).

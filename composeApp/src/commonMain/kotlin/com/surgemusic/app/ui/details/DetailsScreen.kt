@@ -33,8 +33,10 @@ import com.surgemusic.app.ui.components.SurgePanel
 import com.surgemusic.app.ui.components.SurgeTopBar
 import com.surgemusic.app.ui.components.ScanlineDivider
 import com.surgemusic.app.ui.components.surgePanel
+import com.surgemusic.app.ui.strings.AppStrings
 import com.surgemusic.app.ui.strings.LocalStrings
 import com.surgemusic.core.model.MediaInfo
+import com.surgemusic.core.model.MediaKind
 import com.surgemusic.core.model.SearchResultRow
 import com.surgemusic.core.model.SizeParser
 
@@ -178,7 +180,9 @@ private fun ColumnScope.DetailsContent(
         DetailRow(strings.detailForum, row.forumName)
         DetailRow(strings.detailSize, SizeParser.formatBytes(row.sizeBytes))
         val mediaInfo = remember(row.topicId) { MediaInfo.fromTitle(row.title, row.forumName) }
-        DetailRow(strings.detailFormat, mediaInfo.summary())
+        // The kind word is a UI string (audit C10) — resolve it through the active language
+        // instead of MediaInfo's built-in English label.
+        DetailRow(strings.detailFormat, mediaInfo.summary { kind -> mediaKindLabel(kind, strings) })
         DetailRow(strings.detailSeedsLeechs, "${row.seeds} ↑ ${row.leechs} ↓")
         DetailRow(strings.detailDate, row.dateText)
         DetailRow(strings.detailTopicId, "#${row.topicId}")
@@ -221,6 +225,14 @@ private fun DetailRow(label: String, value: String) {
             color = MaterialTheme.colorScheme.onSurface,
         )
     }
+}
+
+/** Localized kind word for a parsed [MediaKind] (AppStrings member per kind). */
+private fun mediaKindLabel(kind: MediaKind, strings: AppStrings): String = when (kind) {
+    MediaKind.AUDIO -> strings.kindAudio
+    MediaKind.VIDEO -> strings.kindVideo
+    MediaKind.BOOK -> strings.kindBook
+    MediaKind.UNKNOWN -> strings.kindUnknown
 }
 
 @Composable

@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -544,6 +545,12 @@ fun SurgeTopBar(
     }
 }
 
+/**
+ * Width cap for the snackbar (audit C10 — it used to stretch across wide windows).
+ * Material's upper bound for expanded snackbars; narrower containers stay full-width.
+ */
+private val MaxSnackbarWidth = 560.dp
+
 /** SnackbarHost rendering surge-panel snackbars (surface-variant fill, outline border, primary action). */
 @Composable
 fun SurgeSnackbarHost(hostState: SnackbarHostState, modifier: Modifier = Modifier) {
@@ -553,29 +560,35 @@ fun SurgeSnackbarHost(hostState: SnackbarHostState, modifier: Modifier = Modifie
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp)
-                .clip(MaterialTheme.shapes.medium)
-                .background(MaterialTheme.colorScheme.surfaceVariant)
-                .border(1.dp, MaterialTheme.colorScheme.outline, MaterialTheme.shapes.medium)
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+                .padding(horizontal = 16.dp),
+            contentAlignment = Alignment.Center,
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = visuals.message,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier
-                        .weight(1f)
-                        // The custom host bypasses M3's snackbar, whose message is a polite
-                        // live region by default — announce transient messages here too.
-                        .semantics { liveRegion = LiveRegionMode.Polite },
-                )
-                if (actionLabel != null) {
-                    SurgeTextButton(
-                        text = actionLabel,
-                        onClick = { data.performAction() },
-                        modifier = Modifier.padding(start = 16.dp),
+            Box(
+                modifier = Modifier
+                    .widthIn(max = MaxSnackbarWidth)
+                    .clip(MaterialTheme.shapes.medium)
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .border(1.dp, MaterialTheme.colorScheme.outline, MaterialTheme.shapes.medium)
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = visuals.message,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier
+                            .weight(1f)
+                            // The custom host bypasses M3's snackbar, whose message is a polite
+                            // live region by default — announce transient messages here too.
+                            .semantics { liveRegion = LiveRegionMode.Polite },
                     )
+                    if (actionLabel != null) {
+                        SurgeTextButton(
+                            text = actionLabel,
+                            onClick = { data.performAction() },
+                            modifier = Modifier.padding(start = 16.dp),
+                        )
+                    }
                 }
             }
         }

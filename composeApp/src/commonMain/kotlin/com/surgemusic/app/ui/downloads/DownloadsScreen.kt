@@ -6,6 +6,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -436,44 +437,53 @@ private fun DownloadCard(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             SurgeChip(text = statusText(item.state, strings), color = statusColor(item.state))
-            Spacer(Modifier.weight(1f))
-            // Ordinary actions first, destructive (error-tinted) last behind a hairline gap
-            // (audit C4) so Cancel/Delete files can't be mis-tapped from the benign cluster.
-            if (item.state == DownloadState.DOWNLOADING) {
-                SurgeTextButton(text = strings.pause, onClick = onPause)
-            }
-            if (item.state == DownloadState.PAUSED) {
-                SurgeTextButton(text = strings.resume, onClick = onResume)
-            }
-            onAddFiles?.let { addFiles ->
-                SurgeTextButton(
-                    text = strings.addFiles,
-                    onClick = addFiles,
-                    modifier = Modifier.padding(start = 8.dp),
-                )
-            }
-            if (item.state in TERMINAL_STATES) {
-                SurgeTextButton(
-                    text = strings.remove,
-                    onClick = onRemove,
-                    modifier = Modifier.padding(start = 8.dp),
-                )
-            }
-            if (active) {
-                DestructiveActionGap()
-                SurgeTextButton(
-                    text = strings.cancel,
-                    onClick = onCancel,
-                    tint = MaterialTheme.colorScheme.error,
-                )
-            }
-            if (item.state == DownloadState.DONE) {
-                DestructiveActionGap()
-                SurgeTextButton(
-                    text = strings.deleteFiles,
-                    onClick = onDeleteFiles,
-                    tint = MaterialTheme.colorScheme.error,
-                )
+            // The actions wrap (audit C7 — the row used to be a single Row that clipped):
+            // up to four text actions plus the chip don't fit one 340dp card line with the
+            // longer Russian labels, so overflow folds onto a further right-aligned line.
+            FlowRow(
+                modifier = Modifier.weight(1f).padding(start = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
+            ) {
+                // Ordinary actions first, destructive (error-tinted) last behind a hairline gap
+                // (audit C4) so Cancel/Delete files can't be mis-tapped from the benign cluster.
+                if (item.state == DownloadState.DOWNLOADING) {
+                    SurgeTextButton(text = strings.pause, onClick = onPause)
+                }
+                if (item.state == DownloadState.PAUSED) {
+                    SurgeTextButton(text = strings.resume, onClick = onResume)
+                }
+                onAddFiles?.let { addFiles ->
+                    SurgeTextButton(
+                        text = strings.addFiles,
+                        onClick = addFiles,
+                        modifier = Modifier.padding(start = 8.dp),
+                    )
+                }
+                if (item.state in TERMINAL_STATES) {
+                    SurgeTextButton(
+                        text = strings.remove,
+                        onClick = onRemove,
+                        modifier = Modifier.padding(start = 8.dp),
+                    )
+                }
+                if (active) {
+                    DestructiveActionGap()
+                    SurgeTextButton(
+                        text = strings.cancel,
+                        onClick = onCancel,
+                        tint = MaterialTheme.colorScheme.error,
+                    )
+                }
+                if (item.state == DownloadState.DONE) {
+                    DestructiveActionGap()
+                    SurgeTextButton(
+                        text = strings.deleteFiles,
+                        onClick = onDeleteFiles,
+                        tint = MaterialTheme.colorScheme.error,
+                    )
+                }
             }
         }
 

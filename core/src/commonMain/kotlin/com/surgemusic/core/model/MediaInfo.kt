@@ -73,25 +73,31 @@ data class MediaInfo(
         return out.take(3)
     }
 
-    /** Single-line summary for the details screen, e.g. "Audio · FLAC (tracks+.cue) · lossless". */
-    fun summary(): String {
-        if (kind == MediaKind.UNKNOWN) return "Unknown"
+    /**
+     * Single-line summary for the details screen, e.g. "Audio · FLAC (tracks+.cue) · lossless".
+     * [kindLabels] resolves the kind word (audit C10: the kind label used to be hard-coded
+     * English); the default is [englishKindLabel] so core callers keep the historical text —
+     * the UI passes the localized AppStrings words in.
+     */
+    fun summary(kindLabels: (MediaKind) -> String = { englishKindLabel(it) }): String {
+        if (kind == MediaKind.UNKNOWN) return kindLabels(MediaKind.UNKNOWN)
         val parts = ArrayList<String>()
         if (codec != null) parts += if (tags.isNotEmpty()) "$codec (${tags.first()})" else codec
         if (quality != null) parts += quality
         parts += if (codec != null) tags.drop(1) else tags
-        return (listOf(kindLabel) + parts).joinToString(" · ")
+        return (listOf(kindLabels(kind)) + parts).joinToString(" · ")
     }
 
-    private val kindLabel: String
-        get() = when (kind) {
+    companion object {
+
+        /** Built-in English kind words for [summary] — core has no string table. */
+        fun englishKindLabel(kind: MediaKind): String = when (kind) {
             MediaKind.AUDIO -> "Audio"
             MediaKind.VIDEO -> "Video"
             MediaKind.BOOK -> "Book"
             MediaKind.UNKNOWN -> "Unknown"
         }
 
-    companion object {
         /** Audio containers that preserve the source bitstream — lossless by definition. */
         private val LOSSLESS_CODECS = setOf("FLAC", "ALAC", "APE", "WavPack", "WAV", "PCM", "DSD")
 

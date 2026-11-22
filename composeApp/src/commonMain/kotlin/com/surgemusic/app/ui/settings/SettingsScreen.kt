@@ -1,23 +1,31 @@
 package com.surgemusic.app.ui.settings
 
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -32,232 +40,33 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.surgemusic.app.AppLanguage
 import com.surgemusic.app.ThemeMode
-import com.surgemusic.app.downloads.MoveOutcome
-import com.surgemusic.app.settings.AppSettings
 import com.surgemusic.app.session.Session
-import com.surgemusic.app.session.SessionRepository
 import com.surgemusic.app.session.formatTimestamp
 import com.surgemusic.app.ui.components.SurgeButton
+import com.surgemusic.app.ui.components.SurgeConfirmDialog
 import com.surgemusic.app.ui.components.SurgePanel
 import com.surgemusic.app.ui.components.SurgeResultBanner
 import com.surgemusic.app.ui.components.SurgeSectionHeader
 import com.surgemusic.app.ui.components.SurgeSegmentedControl
 import com.surgemusic.app.ui.components.SurgeTextField
 import com.surgemusic.app.ui.components.SurgeTextButton
-import com.surgemusic.app.ui.components.ScanlineDivider
+import com.surgemusic.app.ui.components.surgeFocusRing
+import com.surgemusic.app.ui.components.surgeStateWash
 import com.surgemusic.app.ui.strings.AppStrings
 import com.surgemusic.app.ui.strings.LocalStrings
 import com.surgemusic.app.ui.theme.surgeControlBorder
 import com.surgemusic.core.Version
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
-
-/**
- * Outcome of the last session validation / manual import, mapped to localized text by the
- * screen ([Failed.detail] stays the raw exception message; the empty-cookie import failure
- * is its own outcome so it gets its own wording).
- */
-sealed interface ValidationOutcome {
-    data object Idle : ValidationOutcome
-    data object Ok : ValidationOutcome
-    data object CookieHeaderEmpty : ValidationOutcome
-    data class Failed(val detail: String?) : ValidationOutcome
-}
-
-/**
- * One parked folder change (Settings ▸ Storage): the previous value [from] ("" = built-in
- * default) and the picked value [to] ("" = back to the built-in default on reset). The
- * dialog shows the destination and the move checkbox; confirm applies the setting and,
- * with the box ticked, hands the pair to the platform mover.
- */
-data class FolderChange(val isVideo: Boolean, val from: String, val to: String)
-
-/**
- * Outcome of the optional move on a folder change, mapped to localized text by the screen.
- */
-sealed interface StorageMessage {
-    data class MovedFiles(val moved: Int, val skipped: Int) : StorageMessage
-    data class MoveFailed(val detail: String?) : StorageMessage
-}
-
-/**
- * Settings view model (plan Task 9): session status + log out, manual cookie import,
- * network preferences, and the injected session-validation probe
- * (`client.search(SearchQuery("test"))` in production). Same pattern as [com.surgemusic.app.ui.search.SearchViewModel]:
- * plain class with `StateFlow`s, constructor-injected suspend function, no lifecycle-viewmodel dependency.
- *
- * Storage folder changes (Settings ▸ Storage) park a [FolderChange] instead of applying
- * immediately: the screen shows the confirm dialog with the "move downloaded files"
- * checkbox, and [confirmFolderChange] applies the setting plus the optional platform move
- * ([moveDownloads]) whose outcome becomes the storage banner.
- */
-class SettingsViewModel(
-    private val sessionRepository: SessionRepository,
-    private val settings: AppSettings,
-    private val validateSession: suspend () -> Result<Unit>,
-    /** Platform folder picker: shows the chooser and returns the chosen folder (""→null when cancelled). */
-    private val pickFolder: suspend (isVideo: Boolean) -> String? = { null },
-    /**
-     * Platform mover behind the folder-change dialog's move checkbox: relocates what the
-     * finalizer wrote under [from] into [to] (both raw setting values, "" = built-in
-     * default). Defaults to a no-op so tests can drive the VM standalone.
-     */
-    private val moveDownloads: suspend (isVideo: Boolean, from: String, to: String) -> Result<MoveOutcome> =
-        { _, _, _ -> Result.success(MoveOutcome(0, 0)) },
-) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
-
-    val session: StateFlow<Session?> = sessionRepository.session
-    val wifiOnly: StateFlow<Boolean> = settings.wifiOnly
-    val mirror: StateFlow<String> = settings.mirror
-    val concurrentDownloads: StateFlow<Int> = settings.concurrentDownloads
-    val themeMode: StateFlow<ThemeMode> = settings.themeMode
-    val language: StateFlow<AppLanguage> = settings.language
-    val musicFolder: StateFlow<String> = settings.musicFolder
-    val videoFolder: StateFlow<String> = settings.videoFolder
-    val musicFolderDefaultLabel: String get() = settings.musicFolderDefaultLabel
-    val videoFolderDefaultLabel: String get() = settings.videoFolderDefaultLabel
-
-    private val _validating = MutableStateFlow(false)
-    val validating: StateFlow<Boolean> = _validating.asStateFlow()
-
-    /** Outcome of the last validation ([ValidationOutcome.Idle] = nothing to show). */
-    private val _validationStatus = MutableStateFlow<ValidationOutcome>(ValidationOutcome.Idle)
-    val validationStatus: StateFlow<ValidationOutcome> = _validationStatus.asStateFlow()
-
-    fun setWifiOnly(enabled: Boolean) = settings.setWifiOnly(enabled)
-
-    fun setConcurrentDownloads(count: Int) = settings.setConcurrentDownloads(count)
-
-    fun setThemeMode(mode: ThemeMode) = settings.setThemeMode(mode)
-
-    fun setLanguage(language: AppLanguage) = settings.setLanguage(language)
-
-    /** Persist an edited mirror URL (the screen commits via its "Apply" button). */
-    fun applyMirror(url: String) {
-        if (url.isNotBlank()) settings.setMirror(url.trim())
-    }
-
-    /**
-     * Parked folder change (Settings ▸ Storage) awaiting the confirm dialog; null = none.
-     * Pick/reset park a change, the dialog's confirm applies it (+ optional move).
-     */
-    private val _pendingFolderChange = MutableStateFlow<FolderChange?>(null)
-    val pendingFolderChange: StateFlow<FolderChange?> = _pendingFolderChange.asStateFlow()
-
-    /** Last move outcome (banner); null = nothing to show. Dismiss via [consumeStorageMessage]. */
-    private val _storageMessage = MutableStateFlow<StorageMessage?>(null)
-    val storageMessage: StateFlow<StorageMessage?> = _storageMessage.asStateFlow()
-
-    fun consumeStorageMessage() {
-        _storageMessage.value = null
-    }
-
-    /** Opens the platform folder picker; the pick parks a [FolderChange] for the dialog. */
-    fun pickMusicFolder() {
-        scope.launch {
-            val picked = pickFolder(false) ?: return@launch
-            val old = settings.musicFolder.value
-            if (picked == old) return@launch
-            _pendingFolderChange.value = FolderChange(isVideo = false, from = old, to = picked)
-        }
-    }
-
-    /** Opens the platform folder picker; the pick parks a [FolderChange] for the dialog. */
-    fun pickVideoFolder() {
-        scope.launch {
-            val picked = pickFolder(true) ?: return@launch
-            val old = settings.videoFolder.value
-            if (picked == old) return@launch
-            _pendingFolderChange.value = FolderChange(isVideo = true, from = old, to = picked)
-        }
-    }
-
-    /** Parks a reset-to-default music folder change for the confirm dialog. */
-    fun resetMusicFolder() {
-        val old = settings.musicFolder.value
-        if (old.isBlank()) return
-        _pendingFolderChange.value = FolderChange(isVideo = false, from = old, to = "")
-    }
-
-    /** Parks a reset-to-default video folder change for the confirm dialog. */
-    fun resetVideoFolder() {
-        val old = settings.videoFolder.value
-        if (old.isBlank()) return
-        _pendingFolderChange.value = FolderChange(isVideo = true, from = old, to = "")
-    }
-
-    /** Drops the parked change — the dialog's Cancel path. */
-    fun cancelFolderChange() {
-        _pendingFolderChange.value = null
-    }
-
-    /**
-     * Applies a parked folder change: persists [FolderChange.to] ("" = back to the built-in
-     * default), then — with [moveFiles] ticked — relocates what the finalizer wrote under
-     * [FolderChange.from] via the platform mover; the outcome becomes the storage banner.
-     */
-    fun confirmFolderChange(change: FolderChange, moveFiles: Boolean) {
-        _pendingFolderChange.value = null
-        if (change.isVideo) settings.setVideoFolder(change.to) else settings.setMusicFolder(change.to)
-        if (!moveFiles) return
-        scope.launch {
-            moveDownloads(change.isVideo, change.from, change.to).fold(
-                onSuccess = { outcome ->
-                    _storageMessage.value = StorageMessage.MovedFiles(outcome.moved, outcome.skipped)
-                },
-                onFailure = { e ->
-                    _storageMessage.value = StorageMessage.MoveFailed(e.message ?: e::class.simpleName)
-                },
-            )
-        }
-    }
-
-    fun logOut() {
-        sessionRepository.clear()
-        _validationStatus.value = ValidationOutcome.Idle
-    }
-
-    /**
-     * "Manual import (advanced)" (plan Task 9): save a Cookie header + User-Agent copied
-     * from desktop devtools, then run the same validation as the "Validate" button.
-     */
-    fun importSession(cookieHeader: String, userAgent: String) {
-        if (cookieHeader.isBlank()) {
-            _validationStatus.value = ValidationOutcome.CookieHeaderEmpty
-            return
-        }
-        sessionRepository.save(cookieHeader.trim(), userAgent.trim())
-        validate()
-    }
-
-    /** "Validate" button (plan Task 9): one test search through the tracker client. */
-    fun validate() {
-        if (_validating.value) return
-        _validating.value = true
-        _validationStatus.value = ValidationOutcome.Idle
-        scope.launch {
-            validateSession().fold(
-                onSuccess = { _validationStatus.value = ValidationOutcome.Ok },
-                onFailure = { e ->
-                    _validationStatus.value =
-                        ValidationOutcome.Failed(e.message ?: e::class.simpleName)
-                },
-            )
-            _validating.value = false
-        }
-    }
-}
 
 /**
  * Width at or above which the settings panels flow into two columns (tablet/desktop);
@@ -271,15 +80,17 @@ private val MaxContentWidth = 1040.dp
 /**
  * Settings tab (plan Task 9): Session (status, Log in / Validate / Log out), Appearance
  * (theme: System / Light / Dark; language: System / English / Русский), Manual import
- * (advanced), Network (Wi-Fi-only switch, mirror URL, 1–5 concurrent downloads slider),
- * About.
+ * (advanced, collapsed by default — audit C9), Network (unmetered-only switch, mirror
+ * URL, 1–5 concurrent downloads slider), About.
  *
  * "Log in" calls [onLogin] — `App` renders the platform `WebViewLoginScreen` over the tab.
- * Validation results are shown inline (commonMain has no toasts).
+ * Validation results are shown inline (commonMain has no toasts). Log out confirms first
+ * (audit C9) before the session is cleared.
  *
  * Tablet/desktop (≥ [TwoColumnBreakpoint]): Session + Network in the left column, Manual
  * import + About in the right, so the whole tab fits without scrolling; the block is
- * capped at [MaxContentWidth] and centered.
+ * capped at [MaxContentWidth] and centered. The panels carry the surge border as their
+ * one separator style — no divider rules between them (audit C9).
  */
 @Composable
 fun SettingsScreen(
@@ -300,6 +111,7 @@ fun SettingsScreen(
     val pendingFolderChange by viewModel.pendingFolderChange.collectAsState()
     val storageMessage by viewModel.storageMessage.collectAsState()
     val strings = LocalStrings.current
+    var showLogOutConfirm by remember { mutableStateOf(false) }
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val twoColumns = maxWidth >= TwoColumnBreakpoint
@@ -333,9 +145,9 @@ fun SettingsScreen(
                                 validationStatus = validationStatus,
                                 onLogin = onLogin,
                                 onValidate = viewModel::validate,
-                                onLogOut = viewModel::logOut,
+                                onLogOut = { showLogOutConfirm = true },
                             )
-                            ScanlineDivider(Modifier.padding(vertical = 16.dp))
+                            Spacer(Modifier.height(16.dp))
                             NetworkPanel(
                                 wifiOnly = wifiOnly,
                                 onWifiOnlyChange = viewModel::setWifiOnly,
@@ -344,7 +156,7 @@ fun SettingsScreen(
                                 concurrentDownloads = concurrentDownloads,
                                 onConcurrentChange = viewModel::setConcurrentDownloads,
                             )
-                            ScanlineDivider(Modifier.padding(vertical = 16.dp))
+                            Spacer(Modifier.height(16.dp))
                             StoragePanel(
                                 musicFolder = musicFolder,
                                 videoFolder = videoFolder,
@@ -363,9 +175,9 @@ fun SettingsScreen(
                                 language = language,
                                 onLanguageChange = viewModel::setLanguage,
                             )
-                            ScanlineDivider(Modifier.padding(vertical = 16.dp))
+                            Spacer(Modifier.height(16.dp))
                             ManualImportPanel(onImport = viewModel::importSession)
-                            ScanlineDivider(Modifier.padding(vertical = 16.dp))
+                            Spacer(Modifier.height(16.dp))
                             AboutPanel()
                         }
                     }
@@ -376,18 +188,18 @@ fun SettingsScreen(
                         validationStatus = validationStatus,
                         onLogin = onLogin,
                         onValidate = viewModel::validate,
-                        onLogOut = viewModel::logOut,
+                        onLogOut = { showLogOutConfirm = true },
                     )
-                    ScanlineDivider(Modifier.padding(vertical = 16.dp))
+                    Spacer(Modifier.height(16.dp))
                     AppearancePanel(
                         themeMode = themeMode,
                         onThemeModeChange = viewModel::setThemeMode,
                         language = language,
                         onLanguageChange = viewModel::setLanguage,
                     )
-                    ScanlineDivider(Modifier.padding(vertical = 16.dp))
+                    Spacer(Modifier.height(16.dp))
                     ManualImportPanel(onImport = viewModel::importSession)
-                    ScanlineDivider(Modifier.padding(vertical = 16.dp))
+                    Spacer(Modifier.height(16.dp))
                     NetworkPanel(
                         wifiOnly = wifiOnly,
                         onWifiOnlyChange = viewModel::setWifiOnly,
@@ -396,7 +208,7 @@ fun SettingsScreen(
                         concurrentDownloads = concurrentDownloads,
                         onConcurrentChange = viewModel::setConcurrentDownloads,
                     )
-                    ScanlineDivider(Modifier.padding(vertical = 16.dp))
+                    Spacer(Modifier.height(16.dp))
                     StoragePanel(
                         musicFolder = musicFolder,
                         videoFolder = videoFolder,
@@ -407,7 +219,7 @@ fun SettingsScreen(
                         onResetMusic = viewModel::resetMusicFolder,
                         onResetVideo = viewModel::resetVideoFolder,
                     )
-                    ScanlineDivider(Modifier.padding(vertical = 16.dp))
+                    Spacer(Modifier.height(16.dp))
                     AboutPanel()
                 }
             }
@@ -425,6 +237,21 @@ fun SettingsScreen(
                 },
                 onConfirm = { moveFiles -> viewModel.confirmFolderChange(change, moveFiles) },
                 onDismiss = viewModel::cancelFolderChange,
+            )
+        }
+
+        // Log out now confirms like the destructive deletes do (audit C9): it clears the
+        // saved rutracker session on this device, and searching needs a new login after.
+        if (showLogOutConfirm) {
+            SurgeConfirmDialog(
+                text = strings.confirmLogOut,
+                title = strings.logOut,
+                confirmLabel = strings.logOut,
+                onConfirm = {
+                    showLogOutConfirm = false
+                    viewModel.logOut()
+                },
+                onDismiss = { showLogOutConfirm = false },
             )
         }
     }
@@ -445,6 +272,10 @@ private fun FolderChangeDialog(
 ) {
     val strings = LocalStrings.current
     var moveChecked by remember { mutableStateOf(true) }
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val hovered by interactionSource.collectIsHoveredAsState()
+    val focused by interactionSource.collectIsFocusedAsState()
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
@@ -465,10 +296,24 @@ private fun FolderChangeDialog(
                     modifier = Modifier
                         .padding(top = 8.dp)
                         .fillMaxWidth()
+                        .clip(MaterialTheme.shapes.small)
+                        .surgeStateWash(
+                            hovered = hovered,
+                            pressed = pressed,
+                            color = MaterialTheme.colorScheme.primary,
+                            shape = MaterialTheme.shapes.small,
+                        )
+                        .surgeFocusRing(
+                            focused = focused,
+                            color = MaterialTheme.colorScheme.surgeControlBorder,
+                            shape = MaterialTheme.shapes.small,
+                        )
                         .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
+                            interactionSource = interactionSource,
                             indication = null,
-                        ) { moveChecked = !moveChecked },
+                            role = Role.Checkbox,
+                        ) { moveChecked = !moveChecked }
+                        .semantics { selected = moveChecked },
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Checkbox(
@@ -516,14 +361,27 @@ private fun SessionPanel(
             },
             style = MaterialTheme.typography.bodyMedium,
         )
+        // Logged out, logging in is the primary action (audit C9: the filled button used
+        // to be "Validate") — filled "Log in" first, "Validate" demoted to a text button;
+        // with a session saved the emphasis swaps back to Validate.
         Row(modifier = Modifier.padding(top = 8.dp)) {
-            SurgeTextButton(text = strings.logIn, onClick = onLogin)
-            SurgeButton(
-                text = strings.validate,
-                onClick = onValidate,
-                enabled = !validating,
-                modifier = Modifier.padding(start = 8.dp),
-            )
+            if (session == null) {
+                SurgeButton(text = strings.logIn, onClick = onLogin)
+                SurgeTextButton(
+                    text = strings.validate,
+                    onClick = onValidate,
+                    enabled = !validating,
+                    modifier = Modifier.padding(start = 8.dp),
+                )
+            } else {
+                SurgeTextButton(text = strings.logIn, onClick = onLogin)
+                SurgeButton(
+                    text = strings.validate,
+                    onClick = onValidate,
+                    enabled = !validating,
+                    modifier = Modifier.padding(start = 8.dp),
+                )
+            }
             SurgeTextButton(
                 text = strings.logOut,
                 onClick = onLogOut,
@@ -610,17 +468,64 @@ private fun AppearancePanel(
     }
 }
 
+/**
+ * Manual cookie import (advanced fallback): collapsed by default (audit C9) behind a
+ * disclosure header row — the full instructions and fields appear only when expanded,
+ * with the expand affordance and an Expanded/Collapsed state description for readers.
+ */
 @Composable
 private fun ManualImportPanel(onImport: (cookieHeader: String, userAgent: String) -> Unit) {
     val strings = LocalStrings.current
+    var expanded by remember { mutableStateOf(false) }
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val hovered by interactionSource.collectIsHoveredAsState()
+    val focused by interactionSource.collectIsFocusedAsState()
     SurgePanel(modifier = Modifier.fillMaxWidth()) {
-        SurgeSectionHeader(strings.manualImportHeader, modifier = Modifier.padding(bottom = 4.dp))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(MaterialTheme.shapes.small)
+                .surgeStateWash(
+                    hovered = hovered,
+                    pressed = pressed,
+                    color = MaterialTheme.colorScheme.primary,
+                    shape = MaterialTheme.shapes.small,
+                )
+                .surgeFocusRing(
+                    focused = focused,
+                    color = MaterialTheme.colorScheme.surgeControlBorder,
+                    shape = MaterialTheme.shapes.small,
+                )
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = null,
+                    role = Role.Button,
+                ) { expanded = !expanded }
+                .semantics {
+                    stateDescription = if (expanded) strings.disclosureExpanded else strings.disclosureCollapsed
+                }
+                .padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            SurgeSectionHeader(strings.manualImportHeader)
+            Spacer(Modifier.weight(1f))
+            Icon(
+                imageVector = Icons.Rounded.ExpandMore,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.rotate(if (expanded) 0f else -90f),
+            )
+        }
         Text(
-            strings.manualImportBody,
+            text = if (expanded) strings.manualImportBody else strings.manualImportCollapsedHint,
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 4.dp),
         )
-        ManualImportFields(onImport = onImport)
+        if (expanded) {
+            ManualImportFields(onImport = onImport)
+        }
     }
 }
 
@@ -828,7 +733,9 @@ private fun ManualImportFields(onImport: (cookieHeader: String, userAgent: Strin
 
 /**
  * Mirror URL with local edit state; "Apply" commits (per-keystroke writes would churn
- * SharedPreferences and rebuild the tracker client on half-typed URLs).
+ * SharedPreferences and rebuild the tracker client on half-typed URLs). Any change
+ * applies — including clearing the field, which restores the rutracker default (audit
+ * C9; Apply used to require non-blank input, so the mirror could never be reset).
  */
 @Composable
 private fun MirrorField(committed: String, onApply: (String) -> Unit) {
@@ -848,7 +755,13 @@ private fun MirrorField(committed: String, onApply: (String) -> Unit) {
         SurgeButton(
             text = strings.applyButton,
             onClick = { onApply(text) },
-            enabled = text.isNotBlank() && text.trim() != committed.trim(),
+            enabled = text.trim() != committed.trim(),
         )
     }
+    Text(
+        text = strings.mirrorDefaultHint,
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(top = 4.dp),
+    )
 }
