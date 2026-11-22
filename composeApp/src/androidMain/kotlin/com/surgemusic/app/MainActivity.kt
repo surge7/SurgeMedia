@@ -109,6 +109,7 @@ class MainActivity : ComponentActivity() {
                 loginOverlay = { onFinished -> WebViewLoginScreen(onFinished) },
                 onPrepareDownload = { row -> AppContainer.prepare(row) },
                 onStartDownload = { row, prepared, wanted -> AppContainer.startDownload(row, prepared, wanted) },
+                localeTick = AppContainer.localeTick,
             )
         }
     }

@@ -26,11 +26,12 @@ import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -45,6 +46,8 @@ import com.surgemusic.app.ui.components.SurgeWaveformMark
 import com.surgemusic.app.ui.components.ScanlineVerticalDivider
 import com.surgemusic.app.ui.details.DetailsPanePlaceholder
 import com.surgemusic.app.ui.details.DetailsScreen
+import com.surgemusic.app.ui.details.DownloadFlowEvent
+import com.surgemusic.app.ui.details.DownloadFlowViewModel
 import com.surgemusic.app.ui.downloads.DownloadsScreen
 import com.surgemusic.app.ui.downloads.DownloadsViewModel
 import com.surgemusic.app.ui.downloads.TorrentFilesDialog
@@ -59,7 +62,7 @@ import com.surgemusic.app.ui.strings.LocalStrings
 import com.surgemusic.app.ui.strings.stringsFor
 import com.surgemusic.core.downloads.PreparedTorrent
 import com.surgemusic.core.model.SearchResultRow
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.StateFlow
 
 /** Nav tabs; navigation is plain state (no navigation library this phase). */
 enum class AppTab(val icon: ImageVector) {
@@ -112,7 +115,14 @@ private val ListDetailBreakpoint = 840.dp
  * [onPrepareDownload] and [onStartDownload] are the platform download pipeline in two
  * steps (Task 8; androidMain: fetch .torrent → enqueue → start the foreground service),
  * split by the file chooser: prepare fetches+parses the torrent, start enqueues the
- * user's file selection.
+ * user's file selection. They back [DownloadFlowViewModel] — the details download state
+ * holder (quality pass D2) that owns prepare → chooser → start and the sticky retry —
+ * constructed here and rendered through its flags; this shell only renders the holder's
+ * [DownloadFlowEvent]s as snackbars in the active language.
+ *
+ * [localeTick] is the OS-language-change tick (the shell used to read the global
+ * `AppContainer.localeTick` directly — quality pass D2 passes it in like everything else);
+ * combined with [SettingsViewModel.language] it re-resolves the active strings.
  *
  * [windowTopInset] is the strip the shell leaves free at the top of the window: on macOS
  * the native title bar is an overlay (see `MacWindowChrome`), so that strip is where the
@@ -128,6 +138,7 @@ fun App(
     loginOverlay: @Composable (onFinished: (Boolean) -> Unit) -> Unit,
     onPrepareDownload: suspend (SearchResultRow) -> Result<PreparedTorrent>,
     onStartDownload: suspend (SearchResultRow, PreparedTorrent, Set<Int>) -> Result<Unit>,
+    localeTick: StateFlow<Int>,
     windowTopInset: Dp = 0.dp,
 ) {
     var currentTab by remember { mutableStateOf(AppTab.Search) }
@@ -137,111 +148,64 @@ fun App(
     var showLogin by remember { mutableStateOf(false) }
     var selectedRow by remember { mutableStateOf<SearchResultRow?>(null) }
 
-    // Details download state — scoped to whichever row is currently open in DetailsScreen.
-    // Reset whenever the user opens a new row or closes the details.
-    var detailsError by remember { mutableStateOf<String?>(null) }
-    var detailsDownloading by remember { mutableStateOf(false) }
-    var detailsAdded by remember { mutableStateOf(false) }
-
-    // File chooser state: a multi-file torrent waits here (row + parsed files) until the
-    // user confirms a selection; single-file/unparsable torrents skip straight to start.
-    var pendingDownload by remember { mutableStateOf<Pair<SearchResultRow, PreparedTorrent>?>(null) }
-
     val session by sessionRepository.session.collectAsState()
     val themeMode by settingsViewModel.themeMode.collectAsState()
     val language by settingsViewModel.language.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
-    val scope = rememberCoroutineScope()
+
+    // Details download flow (prepare → file chooser → start + sticky retry snackbar) as a
+    // plain state holder instead of local functions in the composable (quality pass D2):
+    // unit-testable and not tied to composition lifetime. The holder is strings-free —
+    // it emits [DownloadFlowEvent]s and this shell renders them in the active language —
+    // and drives the details pane flags and the file chooser below.
+    val downloadFlow = remember { DownloadFlowViewModel(onPrepareDownload, onStartDownload) }
+    val flowDownloading by downloadFlow.downloading.collectAsState()
+    val flowAdded by downloadFlow.added.collectAsState()
+    val flowError by downloadFlow.error.collectAsState()
+    val flowPendingSelection by downloadFlow.pendingSelection.collectAsState()
 
     // Active strings: forced English/Russian, or SYSTEM following the OS locale. Read on
     // every language change so the whole shell re-resolves without a restart. The tick
     // bumps whenever the OS language moves (desktop: DesktopLocaleMonitor polls every 10s;
     // static 0 on android) so SYSTEM follows the OS live — no app restart needed.
-    val localeTick by AppContainer.localeTick.collectAsState()
-    val strings = remember(language, localeTick) { stringsFor(language, systemLanguageIsRussian()) }
+    val localeTickState by localeTick.collectAsState()
+    val strings = remember(language, localeTickState) { stringsFor(language, systemLanguageIsRussian()) }
 
-    // Sticky retry: the snackbar with "Retry" can outlive the initial attempt. The
-    // download functions capture the row current at launch, and every completion checks
-    // that captured row against the selection before touching the shared details flags —
-    // otherwise a slow prepare/start that lands after the user closed the row or opened
-    // another one would clobber the new row's state (and two prepares could race).
-    // Retrying keeps the originally captured row, not whatever is selected now.
-    suspend fun runStart(row: SearchResultRow, prepared: PreparedTorrent, wantedFiles: Set<Int>) {
-        detailsDownloading = true
-        detailsError = null
-        detailsAdded = false
-        onStartDownload(row, prepared, wantedFiles).fold(
-            onSuccess = {
-                if (selectedRow?.topicId != row.topicId) return@fold
-                detailsDownloading = false
-                detailsAdded = true
-                snackbarHostState.showSnackbar(
-                    message = strings.addedToDownloads,
+    // Snackbar rendering of the holder's events. rememberUpdatedState keeps the language
+    // current inside this long-lived collector without restarting it (a snackbar that is
+    // mid-show is never cancelled by a language switch). Retry: the holder re-runs the
+    // attempt the tapped snackbar came from — a no-op once a newer attempt was armed or
+    // the selection moved on.
+    val currentStrings by rememberUpdatedState(strings)
+    LaunchedEffect(downloadFlow) {
+        downloadFlow.events.collect { event ->
+            when (event) {
+                DownloadFlowEvent.Added -> snackbarHostState.showSnackbar(
+                    message = currentStrings.addedToDownloads,
                     duration = SnackbarDuration.Short,
                 )
-            },
-            onFailure = { e ->
-                if (selectedRow?.topicId != row.topicId) return@fold
-                detailsDownloading = false
-                val message = e.message ?: e::class.simpleName ?: strings.unknownError
-                detailsError = message
-                val retryResult = snackbarHostState.showSnackbar(
-                    message = strings.downloadFailed(message),
-                    actionLabel = strings.actionRetry,
-                    duration = SnackbarDuration.Long,
-                )
-                if (retryResult == SnackbarResult.ActionPerformed && selectedRow?.topicId == row.topicId) {
-                    runStart(row, prepared, wantedFiles)
+                is DownloadFlowEvent.Failed -> {
+                    if (snackbarHostState.showSnackbar(
+                            message = currentStrings.downloadFailed(event.detail ?: currentStrings.unknownError),
+                            actionLabel = currentStrings.actionRetry,
+                            duration = SnackbarDuration.Long,
+                        ) == SnackbarResult.ActionPerformed
+                    ) {
+                        downloadFlow.retry(event.attempt)
+                    }
                 }
-            },
-        )
+            }
+        }
     }
-    suspend fun runPrepare(row: SearchResultRow) {
-        detailsDownloading = true
-        detailsError = null
-        detailsAdded = false
-        onPrepareDownload(row).fold(
-            onSuccess = { prepared ->
-                if (selectedRow?.topicId != row.topicId) return@fold
-                detailsDownloading = false
-                if (prepared.files.size > 1) {
-                    // Multi-file torrent: let the user pick what to download.
-                    pendingDownload = row to prepared
-                } else {
-                    runStart(row, prepared, prepared.files.map { it.index }.toSet())
-                }
-            },
-            onFailure = { e ->
-                if (selectedRow?.topicId != row.topicId) return@fold
-                detailsDownloading = false
-                val message = e.message ?: e::class.simpleName ?: strings.unknownError
-                detailsError = message
-                val retryResult = snackbarHostState.showSnackbar(
-                    message = strings.downloadFailed(message),
-                    actionLabel = strings.actionRetry,
-                    duration = SnackbarDuration.Long,
-                )
-                if (retryResult == SnackbarResult.ActionPerformed && selectedRow?.topicId == row.topicId) {
-                    runPrepare(row)
-                }
-            },
-        )
-    }
-
 
     val openDetails: (SearchResultRow) -> Unit = { row ->
         selectedRow = row
-        detailsError = null
-        detailsDownloading = false
-        detailsAdded = false
-        pendingDownload = null
+        // The holder re-arms its staleness guard and resets the pane flags for the new row.
+        downloadFlow.showTopic(row.topicId)
     }
     val closeDetails = {
         selectedRow = null
-        detailsError = null
-        detailsDownloading = false
-        detailsAdded = false
-        pendingDownload = null
+        downloadFlow.showTopic(null)
     }
     val openDownloadsFromDetails = {
         closeDetails()
@@ -296,14 +260,11 @@ fun App(
                 ) { padding ->
                     // File chooser — an AlertDialog overlays everything (details, tabs, login)
                     // while the user picks which files of the torrent to download.
-                    pendingDownload?.let { (row, prepared) ->
+                    flowPendingSelection?.let { pending ->
                         TorrentFilesDialog(
-                            files = prepared.files,
-                            onConfirm = { wanted ->
-                                pendingDownload = null
-                                scope.launch { runStart(row, prepared, wanted) }
-                            },
-                            onDismiss = { pendingDownload = null },
+                            files = pending.prepared.files,
+                            onConfirm = { wanted -> downloadFlow.confirmSelection(wanted) },
+                            onDismiss = { downloadFlow.dismissSelection() },
                         )
                     }
 
@@ -350,10 +311,10 @@ fun App(
                                 row = row,
                                 onBack = closeDetails,
                                 onOpenDownloads = openDownloadsFromDetails,
-                                downloading = detailsDownloading,
-                                added = detailsAdded,
-                                error = detailsError,
-                                onDownload = { scope.launch { runPrepare(row) } },
+                                downloading = flowDownloading,
+                                added = flowAdded,
+                                error = flowError,
+                                onDownload = { downloadFlow.prepare(row) },
                                 embedded = embedded,
                             )
                         }
