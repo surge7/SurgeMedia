@@ -32,6 +32,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -60,7 +62,6 @@ import com.surgemusic.app.ui.settings.SettingsViewModel
 import com.surgemusic.app.ui.strings.AppStrings
 import com.surgemusic.app.ui.strings.LocalStrings
 import com.surgemusic.app.ui.strings.stringsFor
-import com.surgemusic.core.downloads.PreparedTorrent
 import com.surgemusic.core.model.SearchResultRow
 import kotlinx.coroutines.flow.StateFlow
 
@@ -83,6 +84,33 @@ enum class AppTab(val icon: ImageVector) {
 
 /** Width at or below which the shell uses a bottom NavigationBar (phones). */
 private val CompactBreakpoint = 700.dp
+
+/**
+ * [rememberSaveable] saver for the details selection (quality pass D1): [SearchResultRow]
+ * is a plain data class — neither Parcelable nor Serializable — so it cannot ride an
+ * autoSaver through the Android Bundle; the row is flattened to its primitive fields and
+ * rebuilt on restore. Typed over the nullable row (`Saver` is invariant): saving null
+ * stores nothing, which restores as the initial null. `internal` so the saveable
+ * round-trip test exercises the real thing.
+ */
+internal val SearchResultRowSaver: Saver<SearchResultRow?, Any> = Saver(
+    save = { row ->
+        row?.let { listOf(it.topicId, it.title, it.forumId, it.forumName, it.sizeBytes, it.seeds, it.leechs, it.dateText) }
+    },
+    restore = { value ->
+        val fields = value as List<Any?>
+        SearchResultRow(
+            topicId = fields[0] as Long,
+            title = fields[1] as String,
+            forumId = fields[2] as Long,
+            forumName = fields[3] as String,
+            sizeBytes = fields[4] as Long,
+            seeds = fields[5] as Int,
+            leechs = fields[6] as Int,
+            dateText = fields[7] as String,
+        )
+    },
+)
 
 /**
  * Width at or above which the Search tab switches from "details as a full-screen overlay"
@@ -112,13 +140,16 @@ private val ListDetailBreakpoint = 840.dp
  * snackbar with a Retry action — so a transient tracker timeout (e.g. `dl.php` socket
  * timeout) is impossible to miss.
  *
- * [onPrepareDownload] and [onStartDownload] are the platform download pipeline in two
- * steps (Task 8; androidMain: fetch .torrent → enqueue → start the foreground service),
- * split by the file chooser: prepare fetches+parses the torrent, start enqueues the
- * user's file selection. They back [DownloadFlowViewModel] — the details download state
- * holder (quality pass D2) that owns prepare → chooser → start and the sticky retry —
- * constructed here and rendered through its flags; this shell only renders the holder's
- * [DownloadFlowEvent]s as snackbars in the active language.
+ * [downloadFlowViewModel] is [DownloadFlowViewModel], the details download state holder
+ * (quality pass D2) that owns the platform download pipeline — prepare → chooser → start
+ * (androidMain: fetch .torrent → enqueue → start the foreground service) — and the sticky
+ * retry. Since quality pass D1 it is a container-level process singleton that closes over
+ * `AppContainer.prepare` / `AppContainer.startDownload` inside each platform's
+ * `AppContainer` (this shell no longer receives the pipeline functions), so an in-flight
+ * prepare/start — and the multi-file chooser parked in
+ * [DownloadFlowViewModel.pendingSelection] — survive the recreation a configuration
+ * change causes; this shell only renders the holder's [DownloadFlowEvent]s as snackbars
+ * in the active language.
  *
  * [localeTick] is the OS-language-change tick (the shell used to read the global
  * `AppContainer.localeTick` directly — quality pass D2 passes it in like everything else);
@@ -134,31 +165,38 @@ fun App(
     downloadsViewModel: DownloadsViewModel,
     libraryViewModel: LibraryViewModel,
     settingsViewModel: SettingsViewModel,
+    downloadFlowViewModel: DownloadFlowViewModel,
     sessionRepository: SessionRepository,
     loginOverlay: @Composable (onFinished: (Boolean) -> Unit) -> Unit,
-    onPrepareDownload: suspend (SearchResultRow) -> Result<PreparedTorrent>,
-    onStartDownload: suspend (SearchResultRow, PreparedTorrent, Set<Int>) -> Result<Unit>,
     localeTick: StateFlow<Int>,
     windowTopInset: Dp = 0.dp,
 ) {
-    var currentTab by remember { mutableStateOf(AppTab.Search) }
+    // Navigation state as saveable (quality pass D1): the manifest declares no
+    // configChanges, so a rotation / dark-mode / font-scale change recreates the activity
+    // and rebuilds this composition — rememberSaveable carries the tab and the details
+    // selection across it. showLogin stays plain remember on purpose: the login WebView's
+    // session state does not survive recreation, so a restored overlay would be a dead
+    // end — dropping back to the tab is the cleaner outcome.
+    var currentTab by rememberSaveable { mutableStateOf(AppTab.Search) }
+    var selectedRow by rememberSaveable(stateSaver = SearchResultRowSaver) {
+        mutableStateOf<SearchResultRow?>(null)
+    }
     // Per-tab saveable state (search scroll position, list states): keyed by tab in
     // [tabContent] so switching tabs saves/restores instead of dropping it.
     val saveableStateHolder = rememberSaveableStateHolder()
     var showLogin by remember { mutableStateOf(false) }
-    var selectedRow by remember { mutableStateOf<SearchResultRow?>(null) }
 
     val session by sessionRepository.session.collectAsState()
     val themeMode by settingsViewModel.themeMode.collectAsState()
     val language by settingsViewModel.language.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
 
-    // Details download flow (prepare → file chooser → start + sticky retry snackbar) as a
-    // plain state holder instead of local functions in the composable (quality pass D2):
-    // unit-testable and not tied to composition lifetime. The holder is strings-free —
+    // Details download flow (prepare → file chooser → start + sticky retry snackbar):
+    // [DownloadFlowViewModel], the plain state holder of quality pass D2 — strings-free,
     // it emits [DownloadFlowEvent]s and this shell renders them in the active language —
-    // and drives the details pane flags and the file chooser below.
-    val downloadFlow = remember { DownloadFlowViewModel(onPrepareDownload, onStartDownload) }
+    // lifted to the DI container for D1, so the in-flight prepare/start and the parked
+    // chooser outlive a recreation. Drives the details pane flags and the chooser below.
+    val downloadFlow = downloadFlowViewModel
     val flowDownloading by downloadFlow.downloading.collectAsState()
     val flowAdded by downloadFlow.added.collectAsState()
     val flowError by downloadFlow.error.collectAsState()
@@ -198,18 +236,18 @@ fun App(
         }
     }
 
-    val openDetails: (SearchResultRow) -> Unit = { row ->
-        selectedRow = row
-        // The holder re-arms its staleness guard and resets the pane flags for the new row.
-        downloadFlow.showTopic(row.topicId)
-    }
-    val closeDetails = {
-        selectedRow = null
-        downloadFlow.showTopic(null)
-    }
+    val openDetails: (SearchResultRow) -> Unit = { row -> selectedRow = row }
+    val closeDetails = { selectedRow = null }
     val openDownloadsFromDetails = {
         closeDetails()
         currentTab = AppTab.Downloads
+    }
+
+    // The holder's staleness guard follows the open details topic — driven by the state
+    // itself so it re-arms (and resets the pane flags) on in-session open/close AND after
+    // a recreation restored [selectedRow], where no open/close ever ran (quality pass D1).
+    LaunchedEffect(selectedRow?.topicId) {
+        downloadFlow.showTopic(selectedRow?.topicId)
     }
 
     SurgeMediaTheme(themeMode = themeMode) {

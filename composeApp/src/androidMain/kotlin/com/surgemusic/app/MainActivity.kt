@@ -105,10 +105,9 @@ class MainActivity : ComponentActivity() {
                 downloadsViewModel = AppContainer.downloadsViewModel,
                 libraryViewModel = AppContainer.libraryViewModel,
                 settingsViewModel = AppContainer.settingsViewModel,
+                downloadFlowViewModel = AppContainer.downloadFlowViewModel,
                 sessionRepository = AppContainer.sessionStore,
                 loginOverlay = { onFinished -> WebViewLoginScreen(onFinished) },
-                onPrepareDownload = { row -> AppContainer.prepare(row) },
-                onStartDownload = { row, prepared, wanted -> AppContainer.startDownload(row, prepared, wanted) },
                 localeTick = AppContainer.localeTick,
             )
         }

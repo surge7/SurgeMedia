@@ -19,6 +19,7 @@ import com.surgemusic.app.settings.SharedPreferencesStore
 import com.surgemusic.app.settings.SettingsStore
 import com.surgemusic.app.downloads.MediaStoreLibrary
 import com.surgemusic.app.tracker.TrackerAppFactory
+import com.surgemusic.app.ui.details.DownloadFlowViewModel
 import com.surgemusic.app.ui.downloads.DownloadsViewModel
 import com.surgemusic.app.ui.search.SearchViewModel
 import com.surgemusic.app.ui.library.LibraryViewModel
@@ -165,6 +166,20 @@ actual object AppContainer {
             validateSession = { validateSession() },
             pickFolder = { isVideo -> folderPicker?.invoke(isVideo) },
             moveDownloads = { isVideo, from, to -> MediaStoreMover(appContext).move(isVideo, from, to) },
+        )
+    }
+
+    /**
+     * Details-pane download flow (prepare → file chooser → start, quality pass D2; lifted
+     * here from `App` for D1): a process singleton like the view models above, so an
+     * in-flight prepare/start — and the multi-file chooser parked in
+     * [DownloadFlowViewModel.pendingSelection] — survive the activity recreation a
+     * configuration change causes (the manifest declares no `configChanges`).
+     */
+    val downloadFlowViewModel: DownloadFlowViewModel by lazy {
+        DownloadFlowViewModel(
+            prepareFn = { row -> prepare(row) },
+            startFn = { row, prepared, wanted -> startDownload(row, prepared, wanted) },
         )
     }
 

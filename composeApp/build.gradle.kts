@@ -1,5 +1,6 @@
 // File-level opt-in: compose.uiTest (the Compose plugin's UI-test harness, used by the
-// primitives' semantics tests below) is tagged experimental in the plugin's DSL.
+// primitives' semantics tests and the shell's saveable round-trip test) is tagged
+// experimental in the plugin's DSL.
 @file:OptIn(org.jetbrains.compose.ExperimentalComposeLibrary::class)
 
 import org.gradle.api.tasks.testing.Test
@@ -84,7 +85,8 @@ kotlin {
             implementation(libs.kotlin.test)
             implementation(libs.kotlinx.coroutines.test)
             // Compose UI test harness (runComposeUiTest) for the primitives' semantics
-            // assertions — the Compose plugin's test-scope artifact, no runtime dep.
+            // assertions and the shell's saveable round-trip test — the Compose plugin's
+            // test-scope artifact, no runtime dep.
             implementation(compose.uiTest)
         }
     }

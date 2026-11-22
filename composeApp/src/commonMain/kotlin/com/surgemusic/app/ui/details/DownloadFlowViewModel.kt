@@ -123,8 +123,15 @@ class DownloadFlowViewModel(
      * Re-arms the staleness guard and resets the whole flow state — a fresh row opens
      * with a clean pane — so completions of attempts for earlier rows land on the guard
      * and are dropped.
+     *
+     * Idempotent for the topic already armed (quality pass D1): since the holder moved to
+     * the DI container, the shell re-syncs it with a [LaunchedEffect] on the (possibly
+     * recreated-and-restored) selection, and a recreation re-arms the SAME topic — a reset
+     * there would clobber exactly the in-flight prepare / parked chooser this lift exists
+     * to preserve, so the sync is a no-op instead.
      */
     fun showTopic(topicId: Long?) {
+        if (topicId == selectedTopicId) return
         selectedTopicId = topicId
         _downloading.value = false
         _added.value = false

@@ -297,6 +297,36 @@ class DownloadFlowViewModelTest {
     }
 
     @Test
+    fun recreationResyncOfTheArmedTopicKeepsTheParkedChooser() = runTest(dispatcher) {
+        // Quality pass D1: since the holder moved to the DI container, the shell re-syncs
+        // it with a LaunchedEffect on the (recreated-and-restored) selection — and after a
+        // configuration change that re-sync re-arms the SAME topic. The sync must be a
+        // no-op then: a reset would clobber the parked chooser the container lift exists
+        // to preserve. Switching to another topic still resets, as before.
+        val flow = DownloadFlowViewModel(
+            prepareFn = { Result.success(prepared(0, 1)) },
+            startFn = { _, _, _ -> Result.success(Unit) },
+            mainDispatcher = dispatcher,
+        )
+        val recorder = recordEvents(flow)
+
+        flow.showTopic(1L)
+        flow.prepare(row(1L))
+        advanceUntilIdle()
+        assertEquals(1L, flow.pendingSelection.value?.row?.topicId)
+
+        // The recreation path: the shell re-syncs the restored selection — same topic.
+        flow.showTopic(1L)
+        // The parked chooser survives the re-sync — the point of the container lift.
+        assertEquals(1L, flow.pendingSelection.value?.row?.topicId)
+
+        // ...and a different topic still resets the whole flow, chooser included.
+        flow.showTopic(2L)
+        assertNull(flow.pendingSelection.value)
+        recorder.collector.cancel()
+    }
+
+    @Test
     fun retryTapOnStaleFailedEventAfterNewerBeginIsNoOp() = runTest(dispatcher) {
         // Regression (fix round 1): an old Failed snackbar can stay actionable while a
         // newer attempt is armed (the shell acts on one snackbar at a time). Its Retry tap

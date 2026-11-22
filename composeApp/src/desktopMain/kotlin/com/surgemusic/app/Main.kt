@@ -130,10 +130,9 @@ fun main() {
                 downloadsViewModel = AppContainer.downloadsViewModel,
                 libraryViewModel = AppContainer.libraryViewModel,
                 settingsViewModel = AppContainer.settingsViewModel,
+                downloadFlowViewModel = AppContainer.downloadFlowViewModel,
                 sessionRepository = AppContainer.sessionStore,
                 loginOverlay = { onFinished -> DesktopLoginScreen(onFinished = { onFinished(false) }) },
-                onPrepareDownload = { row -> AppContainer.prepare(row) },
-                onStartDownload = { row, prepared, wanted -> AppContainer.startDownload(row, prepared, wanted) },
                 localeTick = AppContainer.localeTick,
                 // macOS: reserve the native title-bar strip and paint it in the theme colour.
                 windowTopInset = titleBarHeight,

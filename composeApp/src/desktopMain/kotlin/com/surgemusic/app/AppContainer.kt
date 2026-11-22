@@ -14,6 +14,7 @@ import com.surgemusic.app.settings.DesktopSettingsStore
 import com.surgemusic.app.settings.DirectoryPicker
 import com.surgemusic.app.downloads.DesktopLibrary
 import com.surgemusic.app.tracker.TrackerAppFactory
+import com.surgemusic.app.ui.details.DownloadFlowViewModel
 import com.surgemusic.app.ui.downloads.DownloadsViewModel
 import com.surgemusic.app.ui.search.SearchViewModel
 import com.surgemusic.app.ui.library.LibraryViewModel
@@ -226,6 +227,18 @@ actual object AppContainer {
                 }
             },
             moveDownloads = { isVideo, from, to -> DesktopDownloadMover().move(isVideo, from, to) },
+        )
+    }
+
+    /**
+     * Details-pane download flow (prepare → file chooser → start, quality pass D2; lifted
+     * here from `App` for D1): a process singleton like the view models above, matching
+     * the androidMain twin so the shell wiring stays identical on both platforms.
+     */
+    val downloadFlowViewModel: DownloadFlowViewModel by lazy {
+        DownloadFlowViewModel(
+            prepareFn = { row -> prepare(row) },
+            startFn = { row, prepared, wanted -> startDownload(row, prepared, wanted) },
         )
     }
 
