@@ -26,9 +26,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.File
@@ -62,8 +60,8 @@ class JLibTorrentEngine(
 
     private val session = SessionManager()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val _events = MutableSharedFlow<EngineEvent>(extraBufferCapacity = 256)
-    override val events: SharedFlow<EngineEvent> = _events.asSharedFlow()
+    private val hub = EngineEventHub()
+    override val events: SharedFlow<EngineEvent> = hub.events
 
     /**
      * Torrent entry, from [start] until adoption (handle == null — the "add window") or
@@ -89,11 +87,6 @@ class JLibTorrentEngine(
      * the adopted torrent downloading and emitting events for a cancelled id).
      */
     private val adoptionLock = Any()
-
-    private val completed: MutableSet<String> = ConcurrentHashMap.newKeySet()
-
-    /** Errored ids — guards the exactly-once [EngineEvent.Failed] emission in [sampleStatus]. */
-    private val failed: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     /** One announce loop per id — a new [announceTrackers] call retires the previous job. */
     private val announceJobs = ConcurrentHashMap<String, Job>()
@@ -154,13 +147,17 @@ class JLibTorrentEngine(
 
     /**
      * Emits one [EngineEvent] for `id` from its current status: Progress, or Completed
-     * exactly once (the atomic `completed.add(id)` check-and-add guards double emission
-     * even when the poll loop and the initial sample race).
+     * exactly once (the hub's check-and-add guard in [EngineEventHub.emitCompleted]
+     * prevents double emission even when the poll loop and the initial sample race; the
+     * suspending emit means a stalled collector delays this loop a tick instead of
+     * dropping the terminal event — tryEmit-and-drop would leave the item DOWNLOADING
+     * forever, its guard already consumed and the event never re-sent).
      *
      * A torrent-level error (libtorrent's torrent_status.error — `st.errorCode().value()
      * != 0` in jlibtorrent 2.0.12.9) emits [EngineEvent.Failed] exactly once per id
-     * (guarded by the `failed` set, same pattern as `completed`) and stops Progress —
-     * an errored torrent never moves, so polling it would spam identical Progress.
+     * (guarded by [EngineEventHub.emitFailed], same pattern as Completed) and stops
+     * Progress — an errored torrent never moves, so polling it would spam identical
+     * Progress.
      *
      * [pendingWanted] guards the window right after a [setWantedFiles]: the priority
      * change rides the session thread asynchronously, so a finished status read in that
@@ -171,7 +168,7 @@ class JLibTorrentEngine(
      * change took effect) or the window's expiry (the new files were already complete —
      * piece spillover) re-enables Completed.
      */
-    private fun sampleStatus(id: String) {
+    private suspend fun sampleStatus(id: String) {
         val h = active[id]?.handle ?: return
         val settledAt = pendingWanted[id]
         runCatching {
@@ -183,16 +180,17 @@ class JLibTorrentEngine(
                     return
                 }
             }
-            if (id in completed) return
+            if (hub.hasCompleted(id)) return
             val ec = st.errorCode()
             if (ec.value() != 0) {
-                if (failed.add(id)) _events.tryEmit(EngineEvent.Failed(id, "torrent error ${ec.value()}: ${ec.message()}"))
+                // Guard-consumed re-entry returns false — correct, no re-emission.
+                hub.emitFailed(id, "torrent error ${ec.value()}: ${ec.message()}")
                 return
             }
             if (isFinished(st)) {
-                if (completed.add(id)) _events.tryEmit(EngineEvent.Completed(id))
+                hub.emitCompleted(id)
             } else {
-                _events.tryEmit(
+                hub.tryEmit(
                     EngineEvent.Progress(
                         id = id,
                         bytesDone = st.totalWantedDone(),
@@ -225,7 +223,7 @@ class JLibTorrentEngine(
             val infoHash = info.infoHashV1().toString()
             val total = runCatching { info.totalSize() }.getOrDefault(0L)
             var started = true
-            while (active[id]?.handle != null && id !in completed) {
+            while (active[id]?.handle != null && !hub.hasCompleted(id)) {
                 // left= counts the WANTED bytes (selection-aware: status().totalWanted()),
                 // not the whole torrent — left>0 is what marks us a leech; claiming the
                 // full size made selective announces lie to the tracker. totalSize() is
@@ -290,9 +288,7 @@ class JLibTorrentEngine(
             val info = try {
                 TorrentInfo(torrentBytes)
             } catch (t: Throwable) {
-                _events.tryEmit(
-                    EngineEvent.Failed(id, "invalid torrent: ${t.message ?: t::class.simpleName}"),
-                )
+                hub.emitFailed(id, "invalid torrent: ${t.message ?: t::class.simpleName}")
                 return@launch
             }
             val dir = try {
@@ -302,9 +298,7 @@ class JLibTorrentEngine(
                     if (!it.isDirectory) throw IOException("mkdirs failed for $targetDir")
                 }
             } catch (t: Throwable) {
-                _events.tryEmit(
-                    EngineEvent.Failed(id, "staging dir unusable: ${t.message ?: t::class.simpleName}"),
-                )
+                hub.emitFailed(id, "staging dir unusable: ${t.message ?: t::class.simpleName}")
                 return@launch
             }
             // Restart, not reuse: a torrent already present for this id (or its info-hash)
@@ -317,8 +311,7 @@ class JLibTorrentEngine(
             // torrent, wait for the session to actually drop it, then add fresh — the
             // fresh add downloads only the newly wanted files.
             announceJobs.remove(id)?.cancel()
-            completed.remove(id)
-            failed.remove(id)
+            hub.clear(id)
             pendingWanted.remove(id)
             active.remove(id)?.handle?.let { runCatching { session.remove(it) } }
             val stray = runCatching { session.find(info.infoHashV1()) }.getOrNull()
@@ -332,9 +325,7 @@ class JLibTorrentEngine(
                     delay(200)
                 }
                 if (runCatching { session.find(info.infoHashV1()) }.getOrNull() != null) {
-                    _events.tryEmit(
-                        EngineEvent.Failed(id, "previous torrent for this id still in session"),
-                    )
+                    hub.emitFailed(id, "previous torrent for this id still in session")
                     return@launch
                 }
             }
@@ -368,9 +359,7 @@ class JLibTorrentEngine(
                 session.swig().async_add_torrent(params)
             } catch (t: Throwable) {
                 active.remove(id)
-                _events.tryEmit(
-                    EngineEvent.Failed(id, "session rejected torrent: ${t.message ?: t::class.simpleName}"),
-                )
+                hub.emitFailed(id, "session rejected torrent: ${t.message ?: t::class.simpleName}")
                 return@launch
             }
             val deadline = System.nanoTime() + ADD_WINDOW_TIMEOUT_NS
@@ -397,7 +386,7 @@ class JLibTorrentEngine(
                             // [setWantedFiles] path, and clears Completed so the enlarged selection
                             // can fire a fresh one.
                             a.pendingWanted?.let {
-                                completed.remove(id)
+                                hub.clearCompleted(id)
                                 applyPriorities(h, info, it)
                                 pendingWanted[id] = System.nanoTime()
                             }
@@ -412,7 +401,7 @@ class JLibTorrentEngine(
                         active.remove(id)
                         return@launch
                     }
-                    _events.tryEmit(EngineEvent.Added(id))
+                    hub.tryEmit(EngineEvent.Added(id))
                     extraPeers.forEach { (ip, port) -> addPeer(h, ip, port) }
                     announceTrackers(id, info, h)
                     // First status sample immediately (mirrors the Phase-1 flow's first
@@ -428,7 +417,7 @@ class JLibTorrentEngine(
                 active.remove(id)
                 // A latched cancel means the id is dead by user intent — no Failed event.
                 if (!adopted.wantCancelled) {
-                    _events.tryEmit(EngineEvent.Failed(id, "torrent handle not added within timeout"))
+                    hub.emitFailed(id, "torrent handle not added within timeout")
                 }
             }
         }
@@ -463,8 +452,8 @@ class JLibTorrentEngine(
      * Live selection change (DownloadManager.addFiles on a DOWNLOADING/PAUSED item):
      * re-points file priorities at [wantedFiles] and resumes the torrent — unless the
      * user paused it, in which case it stays paused and the new files download on the
-     * next resume. The id leaves `completed` so a fresh exactly-once Completed can fire
-     * for the enlarged selection; [pendingWanted] arms the stale-finished guard in
+     * next resume. The hub's Completed guard is cleared so a fresh exactly-once Completed
+     * can fire for the enlarged selection; [pendingWanted] arms the stale-finished guard in
      * [sampleStatus] (a priority change rides the session thread asynchronously, and a
      * finished status read right after one can predate the change).
      */
@@ -478,7 +467,7 @@ class JLibTorrentEngine(
             return
         }
         scope.launch {
-            completed.remove(id)
+            hub.clearCompleted(id)
             applyPriorities(handle, a.info, wantedFiles)
             val paused = runCatching { isPaused(handle.status()) }.getOrDefault(false)
             if (!paused) runCatching { handle.resume() }
