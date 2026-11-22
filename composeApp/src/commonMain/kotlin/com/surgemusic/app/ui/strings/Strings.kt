@@ -268,6 +268,18 @@ interface AppStrings {
     val quitBody: String
     val quitAnyway: String
 
+    // Permission rationales (Android, quality pass D6): the one-line explanation shown
+    // through the shell's snackbar host at the moment the matching system dialog
+    // launches — notifications with the first queued download, media reads on
+    // Downloaded-tab entry.
+    val permissionNotificationsRationale: String
+    val permissionMediaRationale: String
+
+    // Desktop finished-download notification (quality pass D7a): the tray balloon shown
+    // once per completed download while the window is not focused.
+    val notifyDownloadDoneTitle: String
+    fun notifyDownloadDoneBody(title: String): String
+
     // Login overlays
     val signInTitle: String
     val saveSession: String
@@ -489,6 +501,14 @@ object EnStrings : AppStrings {
         "Downloads are still in progress. Quitting stops them — the queue is saved and " +
             "resumes on the next launch."
     override val quitAnyway = "Quit anyway"
+
+    override val permissionNotificationsRationale =
+        "Surge Media will notify you when a download finishes — allow notifications in the prompt."
+    override val permissionMediaRationale =
+        "The Downloaded tab lists finished downloads from the device libraries — allow access in the prompt."
+
+    override val notifyDownloadDoneTitle = "Download finished"
+    override fun notifyDownloadDoneBody(title: String) = "\"$title\" has finished downloading."
 
     override val signInTitle = "Sign in"
     override val saveSession = "Save session"
@@ -725,6 +745,14 @@ object RuStrings : AppStrings {
         "Загрузки ещё идут. Если выйти, они остановятся — очередь сохранится и " +
             "продолжится при следующем запуске."
     override val quitAnyway = "Всё равно выйти"
+
+    override val permissionNotificationsRationale =
+        "Surge Media уведомит вас о завершении загрузки — разрешите уведомления в диалоге."
+    override val permissionMediaRationale =
+        "Вкладка «Скачанное» показывает скачанное из библиотек устройства — разрешите доступ в диалоге."
+
+    override val notifyDownloadDoneTitle = "Загрузка завершена"
+    override fun notifyDownloadDoneBody(title: String) = "Загрузка «$title» завершена."
 
     override val signInTitle = "Вход"
     override val saveSession = "Сохранить сессию"

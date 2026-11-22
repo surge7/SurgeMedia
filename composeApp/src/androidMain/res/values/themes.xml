@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Window theme (quality pass D7b): the stock Theme.Material.NoActionBar window
+         painted its own (near-black system) background before the first frame, visibly
+         clashing with the app. Only the pre-first-frame window background is themed —
+         the shell keeps drawing its own scheme; values-night carries the dark variant
+         matching SurgeDarkColors.background (ui/theme/Color.kt). The pre-first-frame
+         moment follows the SYSTEM dark mode (in-app LIGHT/DARK need settings, which do
+         not exist yet at that instant). -->
+    <style name="Theme.SurgeMedia" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/surge_window_background</item>
+    </style>
+</resources>

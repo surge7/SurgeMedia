@@ -9,6 +9,8 @@ import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.util.Base64
 import android.util.Log
 import androidx.activity.ComponentActivity
@@ -26,13 +28,17 @@ import java.io.File
 import kotlin.concurrent.thread
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
 
-    /** Notifications (API 33+) + media reads (Downloaded tab): one best-effort prompt at launch. */
+    /** Shared system permission dialog (quality pass D6): fired at need — see [launchPermissions]. */
     private val requestPermissions =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { /* best effort */ }
+
+    /** Main-thread hop for the container's permission hooks — their callers may not be on it. */
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     /**
      * Pending Settings ▸ Storage pick (SAF): the container's suspend picker parks a
@@ -78,7 +84,7 @@ class MainActivity : ComponentActivity() {
         // instead of blocking the UI thread at the first enqueue or service start.
         thread(name = "engine-prewarm") { AppContainer.engine }
         registerDebugEnqueueHook()
-        requestPermissionsAtLaunch()
+        installPermissionHooks()
         // Edge-to-edge baseline (transparent bars); the SideEffect below re-styles the
         // system-bar icons whenever the effective theme changes — the light theme needs
         // dark icons, the dark theme light ones.
@@ -109,6 +115,11 @@ class MainActivity : ComponentActivity() {
                 sessionRepository = AppContainer.sessionStore,
                 loginOverlay = { onFinished -> WebViewLoginScreen(onFinished) },
                 localeTick = AppContainer.localeTick,
+                // Permission rationales + the Downloaded-tab media prompt (quality pass
+                // D6 — see installPermissionHooks / AppContainer.maybeRequestMediaPermission).
+                notificationsPromptTick = AppContainer.notificationsPromptTick,
+                mediaPromptTick = AppContainer.mediaPromptTick,
+                onDownloadedTabOpened = { AppContainer.maybeRequestMediaPermission() },
             )
         }
     }
@@ -121,25 +132,59 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * One best-effort prompt for everything optional: notifications (API 33+) and the
-     * media reads behind the Downloaded tab (media the app finalized is always visible
-     * to it; the reads cover rows MediaStore no longer attributes to this install).
-     * Already-granted/denied permissions are filtered out so nothing re-prompts.
+     * Permission prompts at need, not at launch (quality pass D6) — the container parks
+     * the hooks (activity-scoped launchers, re-registered on recreation like the folder
+     * picker), the app invokes them when the permission is actually wanted:
+     * - notifications: from the first queued download ([AppContainer] enqueue path) —
+     *   the same moment the foreground service starts wanting to notify;
+     * - media reads: on Downloaded-tab entry ([App.onDownloadedTabOpened]) — the tab is
+     *   what reads the media libraries.
+     * Each hook hops to the main thread (the container may call it from anywhere),
+     * filters out already-granted permissions, and bumps the matching rationale tick
+     * only when a dialog will actually launch — the shell renders that line (AppStrings,
+     * EN+RU) so no prompt is unexplained.
      */
-    private fun requestPermissionsAtLaunch() {
-        val wanted = buildList {
-            if (Build.VERSION.SDK_INT >= 33) {
-                add(Manifest.permission.POST_NOTIFICATIONS)
-                add(Manifest.permission.READ_MEDIA_AUDIO)
-                add(Manifest.permission.READ_MEDIA_VIDEO)
-                add(Manifest.permission.READ_MEDIA_IMAGES)
-            } else {
-                @Suppress("DEPRECATION")
-                add(Manifest.permission.READ_EXTERNAL_STORAGE)
+    private fun installPermissionHooks() {
+        AppContainer.requestNotificationsPermission = {
+            mainHandler.post {
+                val wanted =
+                    if (Build.VERSION.SDK_INT >= 33) {
+                        listOf(Manifest.permission.POST_NOTIFICATIONS)
+                    } else {
+                        emptyList() // notifications need no runtime permission below API 33
+                    }
+                launchPermissions(wanted, AppContainer.notificationsPromptTick)
             }
         }
+        AppContainer.requestMediaPermission = {
+            mainHandler.post {
+                val wanted =
+                    if (Build.VERSION.SDK_INT >= 33) {
+                        listOf(
+                            Manifest.permission.READ_MEDIA_AUDIO,
+                            Manifest.permission.READ_MEDIA_VIDEO,
+                            Manifest.permission.READ_MEDIA_IMAGES,
+                        )
+                    } else {
+                        @Suppress("DEPRECATION")
+                        listOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+                    }
+                launchPermissions(wanted, AppContainer.mediaPromptTick)
+            }
+        }
+    }
+
+    /**
+     * Launches the system dialog for [wanted] minus what is already granted; nothing to
+     * ask (granted, or nothing wanted below API 33) → no dialog, no rationale tick. The
+     * tick bumps BEFORE the launch so the shell's one-line explanation is up while the
+     * dialog shows on top of it.
+     */
+    private fun launchPermissions(wanted: List<String>, tick: MutableStateFlow<Int>) {
         val missing = wanted.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
-        if (missing.isNotEmpty()) requestPermissions.launch(missing.toTypedArray())
+        if (missing.isEmpty()) return
+        tick.value += 1
+        requestPermissions.launch(missing.toTypedArray())
     }
 
     /**

@@ -28,6 +28,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import com.surgemusic.app.ui.components.SurgeTextButton
@@ -194,6 +195,9 @@ fun main() {
         val language by AppContainer.settingsViewModel.language.collectAsState()
         val localeTickState by AppContainer.localeTick.collectAsState()
         val strings = remember(language, localeTickState) { stringsFor(language, systemLanguageIsRussian()) }
+        // Language-current strings inside long-lived collectors (the D7a notification
+        // observer below) — a mid-session language switch re-resolves without restarting it.
+        val currentStrings by rememberUpdatedState(strings)
         val themeMode by AppContainer.settingsViewModel.themeMode.collectAsState()
 
         // Confirm-and-quit (D3): the close request shows the quit dialog when the
@@ -339,6 +343,30 @@ fun main() {
                         MIN_WINDOW_WIDTH.toPx().roundToInt(),
                         MIN_WINDOW_HEIGHT.toPx().roundToInt(),
                     )
+                }
+            }
+
+            // Finished-download notification (quality pass D7a): post-restore, every queue
+            // item newly landing in DONE surfaces one system-tray balloon (per completion —
+            // a re-download completing again notifies again) — but only while the window is
+            // NOT focused, when the user cannot see the Downloads tab's DONE card. The
+            // seen-set seeds from the restored queue, so persisted DONE history never
+            // toasts. macOS no-ops (see DesktopDownloadNotifier for why the feature is
+            // deferred there); Linux tray-less desktops degrade to a logged line.
+            LaunchedEffect(window) {
+                AppContainer.downloadManager.restoreCompleted.first { it }
+                var seen = doneIds(AppContainer.downloadManager.items.value)
+                AppContainer.downloadManager.items.collect { list ->
+                    val fresh = newlyDone(seen, list)
+                    seen = doneIds(list)
+                    if (fresh.isEmpty() || window.isFocused) return@collect
+                    fresh.forEach { id ->
+                        val item = list.firstOrNull { it.request.id == id } ?: return@forEach
+                        DesktopDownloadNotifier.notifyDownloadDone(
+                            titleText = currentStrings.notifyDownloadDoneTitle,
+                            bodyText = currentStrings.notifyDownloadDoneBody(item.request.title),
+                        )
+                    }
                 }
             }
 

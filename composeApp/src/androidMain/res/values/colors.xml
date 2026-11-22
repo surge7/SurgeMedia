@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Pre-first-frame window background, light scheme — SurgeLightColors.background
+         (composeApp/src/commonMain/.../ui/theme/Color.kt). Dark variant: values-night. -->
+    <color name="surge_window_background">#F5F7FC</color>
+</resources>

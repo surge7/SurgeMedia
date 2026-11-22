@@ -46,6 +46,9 @@ import com.surgemusic.core.model.SizeParser
 /** Centered content cap for wide windows — beyond this the list just widens margins. */
 private val MaxContentWidth = 1080.dp
 
+/** No-op refresh tick for callers without the DONE observer (tests, previews). */
+private val NoRefreshTick: StateFlow<Int> = MutableStateFlow(0)
+
 /**
  * Downloaded tab — the always-available control surface for finished downloads: one card
  * per finalized release (title, library location, kind chip, file count, total size),
@@ -53,13 +56,20 @@ private val MaxContentWidth = 1080.dp
  * read from the device libraries on every entry, so it survives restarts, reinstalls and
  * an emptied transfer history. Empty state distinguishes "still checking" from "nothing
  * downloaded yet".
+ *
+ * [refreshTick] is the live refresh (quality pass D7c): App observes the download queue
+ * while this tab is visible and bumps the tick once per download newly landing in DONE —
+ * the list re-reads without a manual Refresh or a tab switch. (Concurrent refreshes are
+ * already collapsed by [LibraryViewModel.refresh]'s in-flight guard.)
  */
 @Composable
 fun LibraryScreen(
     viewModel: LibraryViewModel,
     modifier: Modifier = Modifier,
+    refreshTick: StateFlow<Int> = NoRefreshTick,
 ) {
     LaunchedEffect(Unit) { viewModel.refresh() }
+    LaunchedEffect(refreshTick) { refreshTick.collect { viewModel.refresh() } }
 
     val releases by viewModel.releases.collectAsState()
     val loading by viewModel.loading.collectAsState()

@@ -62,6 +62,8 @@ import com.surgemusic.app.ui.settings.SettingsViewModel
 import com.surgemusic.app.ui.strings.AppStrings
 import com.surgemusic.app.ui.strings.LocalStrings
 import com.surgemusic.app.ui.strings.stringsFor
+import com.surgemusic.core.downloads.DownloadItem
+import com.surgemusic.core.downloads.DownloadState
 import com.surgemusic.core.model.SearchResultRow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -168,11 +170,36 @@ private val ListDetailBreakpoint = 840.dp
  * overlay first (it outranks details, mirroring the back-handler composition order),
  * close the details drill-down next, nothing at the top level. Android passes neither and
  * gets the no-op defaults.
+ *
+ * [notificationsPromptTick] / [mediaPromptTick] are the Android permission rationales
+ * (quality pass D6): androidMain's MainActivity bumps a tick at the moment its system
+ * permission dialog actually launches — notifications with the first queued download,
+ * media reads on Downloaded-tab entry — and this shell renders the matching one-line
+ * explanation through the shared snackbar host in the active language (the dialog covers
+ * the screen while up; a Long-duration snackbar is still readable after it closes).
+ * Desktop passes the no-op defaults. [onDownloadedTabOpened] is the Downloaded tab's
+ * entry hook: androidMain passes the media-permission request (asked when the tab needs
+ * it), desktop passes nothing.
  */
 
 /** No-op ticks for callers without the desktop window shortcuts (androidMain). */
 private val NoSearchFocusTick: StateFlow<Int> = MutableStateFlow(0)
 private val NoBackTick: StateFlow<Int> = MutableStateFlow(0)
+
+/** No-op tick for callers without the permission prompts (desktop, quality pass D6). */
+private val NoPromptTick: StateFlow<Int> = MutableStateFlow(0)
+
+/**
+ * DONE-state item ids — the Downloaded tab's live-refresh diff key (quality pass D7c):
+ * only a NEW id entering DONE triggers a refresh; the seen-set seeds from the queue as
+ * it stands when observation starts, so restored DONE history never counts.
+ */
+internal fun doneIds(items: List<DownloadItem>): Set<String> =
+    items.mapNotNull { if (it.state == DownloadState.DONE) it.request.id else null }.toSet()
+
+/** [doneIds] of [items] minus [seen] — the completions to react to (quality pass D7c). */
+internal fun newlyDone(seen: Set<String>, items: List<DownloadItem>): Set<String> =
+    doneIds(items) - seen
 
 @Composable
 fun App(
@@ -187,6 +214,9 @@ fun App(
     windowTopInset: Dp = 0.dp,
     focusSearchTick: StateFlow<Int> = NoSearchFocusTick,
     backTick: StateFlow<Int> = NoBackTick,
+    notificationsPromptTick: StateFlow<Int> = NoPromptTick,
+    mediaPromptTick: StateFlow<Int> = NoPromptTick,
+    onDownloadedTabOpened: (() -> Unit)? = null,
 ) {
     // Navigation state as saveable (quality pass D1): the manifest declares no
     // configChanges, so a rotation / dark-mode / font-scale change recreates the activity
@@ -207,6 +237,12 @@ fun App(
     val themeMode by settingsViewModel.themeMode.collectAsState()
     val language by settingsViewModel.language.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
+
+    // Live refresh for the Downloaded tab (quality pass D7c): bumped once per observed
+    // DONE transition while the tab is visible; [LibraryScreen] collects it and re-reads
+    // the library — a finished download lands in the list without a manual Refresh or a
+    // tab switch.
+    val libraryRefreshTick = remember { MutableStateFlow(0) }
 
     // Details download flow (prepare → file chooser → start + sticky retry snackbar):
     // [DownloadFlowViewModel], the plain state holder of quality pass D2 — strings-free,
@@ -286,6 +322,50 @@ fun App(
                 showLogin -> showLogin = false
                 selectedRow != null -> closeDetails()
             }
+        }
+    }
+
+    // Permission rationales (Android, quality pass D6): MainActivity bumps each tick the
+    // moment it actually launches the matching system dialog, so a prompt is never
+    // unexplained; the line renders through the shared snackbar host in the active
+    // language (Long: still visible after the dialog closes). Initial 0 and desktop
+    // no-ops are filtered by the guard.
+    LaunchedEffect(notificationsPromptTick) {
+        notificationsPromptTick.collect { tick ->
+            if (tick > 0) snackbarHostState.showSnackbar(
+                message = currentStrings.permissionNotificationsRationale,
+                duration = SnackbarDuration.Long,
+            )
+        }
+    }
+    LaunchedEffect(mediaPromptTick) {
+        mediaPromptTick.collect { tick ->
+            if (tick > 0) snackbarHostState.showSnackbar(
+                message = currentStrings.permissionMediaRationale,
+                duration = SnackbarDuration.Long,
+            )
+        }
+    }
+
+    // Downloaded-tab entry (quality pass D6): the media-read permission is requested here,
+    // when the tab needs it — a no-op where the hook is not installed (desktop, and after
+    // the once-per-install prompt has fired).
+    LaunchedEffect(currentTab) {
+        if (currentTab == AppTab.Downloaded) onDownloadedTabOpened?.invoke()
+    }
+
+    // Downloaded-tab live refresh (quality pass D7c): while the tab is visible, observe
+    // the download queue for items newly landing in DONE and bump the screen's refresh
+    // tick. The seen-set seeds from the queue as observation starts, so restored DONE
+    // history (and an already-finished item at tab entry — the entry refresh covers it)
+    // never triggers; leaving the tab cancels the collector.
+    LaunchedEffect(currentTab) {
+        if (currentTab != AppTab.Downloaded) return@LaunchedEffect
+        var seen = doneIds(downloadsViewModel.items.value)
+        downloadsViewModel.items.collect { list ->
+            val fresh = newlyDone(seen, list)
+            seen = doneIds(list)
+            if (fresh.isNotEmpty()) libraryRefreshTick.value += 1
         }
     }
 
@@ -370,7 +450,12 @@ fun App(
                                     onLogin = { showLogin = true },
                                 )
                                 AppTab.Downloads -> DownloadsScreen(viewModel = downloadsViewModel)
-                                AppTab.Downloaded -> LibraryScreen(viewModel = libraryViewModel)
+                                AppTab.Downloaded -> LibraryScreen(
+                                    viewModel = libraryViewModel,
+                                    // Live refresh (quality pass D7c): the tab-observer
+                                    // above bumps this per DONE transition.
+                                    refreshTick = libraryRefreshTick,
+                                )
                                 AppTab.Settings -> SettingsScreen(
                                     viewModel = settingsViewModel,
                                     onLogin = { showLogin = true },

@@ -119,6 +119,50 @@ actual object AppContainer {
     var folderPickDeferred: CompletableDeferred<String?>? = null
 
     /**
+     * Permission prompts (quality pass D6) — installed by MainActivity (the launchers are
+     * activity-scoped, re-registered on recreation like [folderPicker]); null until then.
+     * Asked at need, not at launch, each once per install (a denial is not nagged — the
+     * `permissions_*_prompted` flags below):
+     * - [maybeRequestNotificationsPermission] fires from the enqueue path
+     *   ([startDownload]'s `onEnqueued`) — POST_NOTIFICATIONS (API 33+) is what the
+     *   foreground service's notifications want from the first queued download on;
+     * - [maybeRequestMediaPermission] fires on Downloaded-tab entry — the media reads
+     *   behind the library listing.
+     */
+    @Volatile
+    var requestNotificationsPermission: (() -> Unit)? = null
+
+    @Volatile
+    var requestMediaPermission: (() -> Unit)? = null
+
+    /**
+     * Rationale ticks (quality pass D6): MainActivity bumps one at the moment it actually
+     * launches a permission dialog; the shell renders the matching one-line explanation
+     * through its snackbar host (AppStrings, EN+RU). Granted/already-asked launches never
+     * bump — no unexplained dialog, no orphaned explanation.
+     */
+    val notificationsPromptTick = MutableStateFlow(0)
+    val mediaPromptTick = MutableStateFlow(0)
+
+    /** First-queued-download hook (see [requestNotificationsPermission]). */
+    fun maybeRequestNotificationsPermission() {
+        maybePrompt(KEY_NOTIFICATIONS_PROMPTED) { requestNotificationsPermission?.invoke() }
+    }
+
+    /** Downloaded-tab-entry hook (see [requestMediaPermission]). */
+    fun maybeRequestMediaPermission() {
+        maybePrompt(KEY_MEDIA_PROMPTED) { requestMediaPermission?.invoke() }
+    }
+
+    /** Marks the once-per-install flag, then asks; a repeat call is a no-op. */
+    private inline fun maybePrompt(key: String, ask: () -> Unit) {
+        val prefs = appContext.getSharedPreferences(PREFS_SETTINGS, Context.MODE_PRIVATE)
+        if (prefs.getBoolean(key, false)) return
+        prefs.edit().putBoolean(key, true).apply()
+        ask()
+    }
+
+    /**
      * Download queue (Task 8 wiring): the finalize hook moves a finished torrent's staged
      * files into `Music/SurgeMedia/` / `Movies/SurgeMedia/` — or the user's chosen
      * folders — via [MediaStoreFinalizer] (spec §6, scoped storage). `maxConcurrent` is
@@ -221,7 +265,12 @@ actual object AppContainer {
         stagingRoot = { topicId ->
             File(appContext.getExternalFilesDir("staging"), topicId.toString()).absolutePath
         },
-        onEnqueued = { startDownloadService() },
+        onEnqueued = {
+            // D6: the foreground service wants POST_NOTIFICATIONS from the first queued
+            // download on — ask now (once per install), before bringing it up.
+            maybeRequestNotificationsPermission()
+            startDownloadService()
+        },
     )
 
     private val networkGate: NetworkGate by lazy {
@@ -377,5 +426,7 @@ actual object AppContainer {
     }
 
     private const val PREFS_SETTINGS = "surgemusic_settings"
+    private const val KEY_NOTIFICATIONS_PROMPTED = "permissions_notifications_prompted"
+    private const val KEY_MEDIA_PROMPTED = "permissions_media_prompted"
     private const val TAG = "SurgeGate"
 }
