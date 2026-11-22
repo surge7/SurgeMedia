@@ -22,3 +22,6 @@ keystore.properties
 .video_agent/
 .zcode/*
 !.zcode/agents/
+
+# Isolated worktrees for parallel workstreams
+.worktrees/
