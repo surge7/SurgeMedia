@@ -2,9 +2,9 @@ package com.surgemusic.app.network
 
 import com.surgemusic.app.IsMacOs
 import com.surgemusic.app.IsWindows
+import com.surgemusic.app.subprocess.runSubprocess
 import java.nio.file.Files
 import java.nio.file.Path
-import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -195,16 +195,5 @@ class DesktopNetworkMonitor(private val shouldProbe: () -> Boolean) {
 
     /** Subprocess stdout, or null on any failure / non-zero exit / timeout. */
     private fun runCommand(vararg command: String, timeoutMs: Long = PROBE_TIMEOUT_MS): String? =
-        runCatching {
-            val process = ProcessBuilder(*command).start()
-            val output = process.inputStream.bufferedReader().use { it.readText() }
-            when {
-                !process.waitFor(timeoutMs, TimeUnit.MILLISECONDS) -> {
-                    process.destroyForcibly()
-                    null
-                }
-                process.exitValue() != 0 -> null
-                else -> output
-            }
-        }.getOrNull()
+        runSubprocess(command.toList(), timeoutMs)
 }

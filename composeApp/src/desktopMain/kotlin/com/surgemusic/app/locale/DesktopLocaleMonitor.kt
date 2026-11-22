@@ -2,11 +2,11 @@ package com.surgemusic.app.locale
 
 import com.surgemusic.app.IsMacOs
 import com.surgemusic.app.IsWindows
+import com.surgemusic.app.subprocess.runSubprocess
 import com.sun.jna.Library
 import com.sun.jna.Native
 import com.sun.jna.win32.W32APIOptions
 import java.util.Locale
-import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -80,8 +80,8 @@ internal fun languageOfOsTag(raw: String?): String? {
  * bumps the injected [tick] flow so `App` re-resolves its strings live.
  *
  * Per-platform sampling:
- * - macOS: `defaults read -g AppleLocale` via ProcessBuilder with a
- *   [DEFAULTS_TIMEOUT_MS] wait, parsed by [languageOfOsTag].
+ * - macOS: `defaults read -g AppleLocale` via the shared [runSubprocess] runner with a
+ *   [DEFAULTS_TIMEOUT_MS] deadline, parsed by [languageOfOsTag].
  * - Windows: kernel32 `GetUserDefaultUILanguage` → `LCIDToLocaleName` via the minimal
  *   JNA mapping at the bottom of this file — jna-platform 5.17.0 maps neither call
  *   (verified against the jar), so they are mapped here on the jna core library that is
@@ -159,24 +159,14 @@ class DesktopLocaleMonitor(private val tick: MutableStateFlow<Int>) {
     }
 
     /**
-     * macOS UI language: `defaults read -g AppleLocale` with a [DEFAULTS_TIMEOUT_MS] wait
-     * (a hung `defaults` is killed and the poll gives up with null). A non-zero exit
+     * macOS UI language: `defaults read -g AppleLocale` via the shared bounded runner
+     * ([runSubprocess]) with a [DEFAULTS_TIMEOUT_MS] deadline bounding the whole call
+     * (a hung `defaults` is destroyed and the poll gives up with null). A non-zero exit
      * (key missing) is null too — the JVM-default watch still covers the poll.
      */
     private fun macOsUiLanguage(): String? {
         if (!IsMacOs) return null
-        val raw = runCatching {
-            val process = ProcessBuilder("defaults", "read", "-g", "AppleLocale").start()
-            val output = process.inputStream.bufferedReader().use { it.readText() }
-            when {
-                !process.waitFor(DEFAULTS_TIMEOUT_MS, TimeUnit.MILLISECONDS) -> {
-                    process.destroyForcibly()
-                    null
-                }
-                process.exitValue() != 0 -> null
-                else -> output
-            }
-        }.getOrNull()
+        val raw = runSubprocess(listOf("defaults", "read", "-g", "AppleLocale"), DEFAULTS_TIMEOUT_MS)
         return raw?.let(::languageOfOsTag)
     }
 
