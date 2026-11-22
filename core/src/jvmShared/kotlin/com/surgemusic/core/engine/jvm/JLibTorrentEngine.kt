@@ -23,6 +23,7 @@ import com.surgemusic.core.engine.TorrentFileInfo
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.plugins.HttpTimeout
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -176,7 +177,7 @@ class JLibTorrentEngine(
     private suspend fun sampleStatus(id: String) {
         val h = active[id]?.handle ?: return
         val settledAt = pendingWanted[id]
-        runCatching {
+        try {
             val st = h.status()
             if (settledAt != null) {
                 if (!isFinished(st) || System.nanoTime() - settledAt >= PRIORITY_SETTLE_NS) {
@@ -205,6 +206,12 @@ class JLibTorrentEngine(
                     ),
                 )
             }
+        } catch (ce: CancellationException) {
+            // Per-sample isolation is for jlibtorrent/emit hiccups, not for scope
+            // cancellation (engine close): rethrow so the poll loop actually stops.
+            throw ce
+        } catch (_: Throwable) {
+            // one bad sample costs nothing — the next tick re-samples (unchanged swallow)
         }
     }
 

@@ -4,6 +4,7 @@ import com.surgemusic.core.engine.EngineEvent
 import com.surgemusic.core.engine.TorrentEngine
 import com.surgemusic.core.engine.TorrentFileInfo
 import kotlin.io.encoding.Base64
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -244,6 +245,47 @@ class DownloadManagerTest {
         // the collector and queue stay alive: the next item still reaches the engine
         manager.enqueue(request("t-2"), torrent, "/staging/t-2")
         awaitItem(manager, "t-2") { it.state == DownloadState.DOWNLOADING }
+    }
+
+    @Test
+    fun finalizeCancellationIsRethrownNotPersisted(): Unit = runBlocking {
+        val engine = FakeEngine()
+        val ceFinalizeStarted = CompletableDeferred<Unit>()
+        val loggedErrors = MutableStateFlow<List<Pair<String, Throwable>>>(emptyList())
+        val manager = DownloadManager(
+            engine,
+            MutableStateFlow(3),
+            finalize = { item, _ ->
+                if (item.request.id == "t-1") {
+                    ceFinalizeStarted.complete(Unit)
+                    throw CancellationException("shutdown")
+                }
+                throw RuntimeException("boom")
+            },
+            logError = { message, t -> loggedErrors.update { it + (message to t) } },
+        )
+        engine.awaitSubscribed()
+        manager.enqueue(request("t-1"), torrent, "/staging/t-1")
+        awaitItem(manager, "t-1") { it.state == DownloadState.DOWNLOADING }
+
+        assertTrue(engine.events.tryEmit(EngineEvent.Completed("t-1")))
+        withTimeout(5_000) { ceFinalizeStarted.await() }
+        delay(250) // settle: a wrongly-contained CE (logError + FAILED) would have landed by now
+
+        // a quit mid-finalize cancels the manager scope, so the finalize's
+        // CancellationException must propagate out of the Completed continuation — the
+        // coroutine dies with the scope, leaving the item FINALIZING (never a bogus
+        // FAILED/DONE terminal record, never the containment logError line)
+        assertEquals(DownloadState.FINALIZING, item(manager, "t-1").state)
+        assertTrue(loggedErrors.value.isEmpty(), "CE must bypass the containment log: ${loggedErrors.value}")
+
+        // A6 intact: a non-CE finalize throw on a live scope still contains to FAILED
+        manager.enqueue(request("t-2"), torrent, "/staging/t-2")
+        awaitItem(manager, "t-2") { it.state == DownloadState.DOWNLOADING }
+        assertTrue(engine.events.tryEmit(EngineEvent.Completed("t-2")))
+        val failed = awaitItem(manager, "t-2") { it.state == DownloadState.FAILED }
+        assertEquals("boom", failed.error)
+        assertEquals(1, loggedErrors.value.size, "only the RuntimeException hits the containment log")
     }
 
     @Test

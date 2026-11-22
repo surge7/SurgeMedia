@@ -4,6 +4,7 @@ import com.surgemusic.core.engine.EngineEvent
 import com.surgemusic.core.engine.TorrentEngine
 import com.surgemusic.core.engine.TorrentFileInfo
 import kotlin.io.encoding.Base64
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -154,7 +155,18 @@ class DownloadManager(
         }
         persistence?.let { store ->
             scope.launch {
-                val entries = runCatching { store.load() }.getOrDefault(emptyList())
+                // A corrupt/unreadable store loads as empty (nothing to restore — the same
+                // getOrDefault contract as before), but CancellationException must not be
+                // swallowed into that: manager.close() during the restore cancels this
+                // coroutine, and loading-as-empty would also strand the restoreCompleted
+                // gate below a dead coroutine — propagate the cancellation instead.
+                val entries = try {
+                    store.load()
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    emptyList()
+                }
                 val stagedRestored = mutableMapOf<String, StagedStart>()
                 val requests = mutableListOf<DownloadRequest>()
                 val terminalRestored = mutableListOf<DownloadItem>()
@@ -658,9 +670,15 @@ class DownloadManager(
                         // would crash the process and leave the item stuck FINALIZING
                         // holding its concurrency slot. It is contained the same way as
                         // a finalize returning failure: the failure branch below runs
-                        // the identical FINALIZING→FAILED terminal handling.
+                        // the identical FINALIZING→FAILED terminal handling. The one
+                        // exception is CancellationException (a quit mid-finalize cancels
+                        // this scope): rethrown untouched, before the containment — a
+                        // cancelled finalize is not a failure, and persisting its FAILED
+                        // record would put a bogus terminal entry in the saved history.
                         val result = try {
                             finalize(snapshot, stagingDir)
+                        } catch (ce: CancellationException) {
+                            throw ce
                         } catch (t: Throwable) {
                             logError("finalize threw for $id", t)
                             Result.failure(t)
