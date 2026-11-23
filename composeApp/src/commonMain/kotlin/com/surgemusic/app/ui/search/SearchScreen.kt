@@ -29,9 +29,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -76,6 +79,9 @@ import kotlinx.coroutines.flow.collect
  * - [selectedTopicId] highlights the row currently open in the details pane — the tablet
  *     list-detail layout keeps the list visible beside Details, so the selection must
  *     stay legible (cyan glow border); null (compact/medium overlay mode) highlights nothing.
+ * - [requestQueryFocus] (quality pass D5): armed by `App` on each Cmd/Ctrl+K; once this
+ *     screen composes the query field takes focus and the flag is consumed through
+ *     [onQueryFocusHandled], so re-entering the tab later never re-focuses it.
  */
 /** How many rows from the loaded list's end trigger the automatic next-page load (B1). */
 private val AutoLoadMoreThreshold = 6
@@ -88,6 +94,8 @@ fun SearchScreen(
     selectedTopicId: Long? = null,
     onShowDetails: (SearchResultRow) -> Unit = {},
     onLogin: () -> Unit = {},
+    requestQueryFocus: Boolean = false,
+    onQueryFocusHandled: () -> Unit = {},
 ) {
     val query by viewModel.query.collectAsState()
     val results by viewModel.results.collectAsState()
@@ -99,6 +107,20 @@ fun SearchScreen(
     val uiState by viewModel.uiState.collectAsState()
     val loadMoreState by viewModel.loadMoreState.collectAsState()
     val strings = LocalStrings.current
+
+    // Focus-search (quality pass D5): `App` arms [requestQueryFocus] on each Cmd/Ctrl+K —
+    // possibly while the shell is still switching to this tab, so the field may not exist
+    // yet — and the request therefore waits for this effect (running right after
+    // composition) to land. The effect keys on the flag, never the tick itself: a
+    // StateFlow replays its last value on every recomposition. Consuming the flag through
+    // [onQueryFocusHandled] keeps a later return to the tab from re-focusing the field.
+    val queryFocusRequester = remember { FocusRequester() }
+    LaunchedEffect(requestQueryFocus) {
+        if (requestQueryFocus) {
+            queryFocusRequester.requestFocus()
+            onQueryFocusHandled()
+        }
+    }
 
     Column(
         modifier = modifier
@@ -112,7 +134,7 @@ fun SearchScreen(
                 value = query,
                 onValueChange = viewModel::onQueryChange,
                 label = strings.searchFieldLabel,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.focusRequester(queryFocusRequester).weight(1f),
                 singleLine = true,
                 imeAction = ImeAction.Search,
                 keyboardActions = KeyboardActions(

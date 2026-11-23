@@ -1,5 +1,11 @@
 package com.surgemusic.app
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -89,6 +95,12 @@ enum class AppTab(val icon: ImageVector) {
 private val CompactBreakpoint = 700.dp
 
 /**
+ * Crossfade length for the tab switch and the details pane/overlay transitions (quality
+ * pass C10) — a subtle fade only: no slides, no layout animation.
+ */
+private const val TabFadeMillis = 180
+
+/**
  * [rememberSaveable] saver for the details selection (quality pass D1): [SearchResultRow]
  * is a plain data class — neither Parcelable nor Serializable — so it cannot ride an
  * autoSaver through the Android Bundle; the row is flattened to its primitive fields and
@@ -163,9 +175,13 @@ private val ListDetailBreakpoint = 840.dp
  * traffic lights live and it is painted in the theme background. It is 0 everywhere else.
  *
  * [focusSearchTick] is the desktop focus-search shortcut (quality pass D5): Main.kt bumps
- * it on Cmd/Ctrl+K (window-level key handler) and this shell switches to the Search tab —
- * focusing the query field itself is a follow-up (it needs a focus requester plumbed
- * through [SearchScreen], which is another workstream's file). [backTick] is the desktop
+ * it on Cmd/Ctrl+K (window-level key handler) and this shell switches to the Search tab and
+ * arms the pending query-focus flag — [SearchScreen] focuses the query field once composed
+ * and consumes the flag, so returning to the tab later does not re-focus it (finish phase).
+ * The request only passes through while the field is actually reachable (fix round 1): no
+ * login layer up and no details overlay covering the list — otherwise the flag stays armed
+ * and is honoured once the covering layer closes.
+ * [backTick] is the desktop
  * Escape-as-back key: this shell routes it through its own back state — dismiss the login
  * overlay first (it outranks details, mirroring the back-handler composition order),
  * close the details drill-down next, nothing at the top level. Android passes neither and
@@ -233,6 +249,25 @@ fun App(
     val saveableStateHolder = rememberSaveableStateHolder()
     var showLogin by remember { mutableStateOf(false) }
 
+    // Focus-search (quality pass D5): armed by the Cmd/Ctrl+K collector below, consumed by
+    // [SearchScreen] once the query field took focus. Plain remember — re-focusing after a
+    // recreation is not meaningful — and deliberately separate from the tick itself, which
+    // a StateFlow replays on every recomposition.
+    var pendingQueryFocus by remember { mutableStateOf(false) }
+
+    // Last shown details row (quality pass C10): the compact/medium overlay keeps painting
+    // it while its fade-out runs — see [closeDetails] below.
+    var closingRow by remember { mutableStateOf<SearchResultRow?>(null) }
+
+    // Overlay presence (fix round 1): the compact/medium details overlay's visibility state,
+    // hoisted out of the overlay composable so the nav chrome can gate on "visible or still
+    // animating" (`current || target`) instead of `selectedRow == null` — the bar/rail must
+    // not pop back mid-exit and re-layout the still-visible overlay, nor hide late on open.
+    // The shell body keeps `target` synced with the selection; [overlayLayer] below drives
+    // the fade itself. `AnimatedVisibility` composes its content exactly while
+    // `current || target` is true, so the gates below cover precisely the fade's lifetime.
+    val overlayPresence = remember { MutableTransitionState(false) }
+
     val session by sessionRepository.session.collectAsState()
     val themeMode by settingsViewModel.themeMode.collectAsState()
     val language by settingsViewModel.language.collectAsState()
@@ -289,8 +324,22 @@ fun App(
         }
     }
 
-    val openDetails: (SearchResultRow) -> Unit = { row -> selectedRow = row }
-    val closeDetails = { selectedRow = null }
+    val openDetails: (SearchResultRow) -> Unit = { row ->
+        selectedRow = row
+        closingRow = row
+    }
+    // The overlay's fade-out (quality pass C10) must keep painting the row just closed —
+    // [selectedRow] is already null the moment it closes, so the exit would otherwise go
+    // blank. Holding the row here keeps the close paths (back button, Escape,
+    // open-downloads) covered; a fresh open replaces it through [selectedRow]. The
+    // `?: closingRow` (fix round 1): DetailsScreen stays composed — and hit-testable —
+    // while the exit fade runs, so a second close inside that window re-enters here with
+    // [selectedRow] already null; keeping the held row prevents the overlay from popping
+    // blank mid-fade.
+    val closeDetails = {
+        closingRow = selectedRow ?: closingRow
+        selectedRow = null
+    }
     val openDownloadsFromDetails = {
         closeDetails()
         currentTab = AppTab.Downloads
@@ -304,10 +353,16 @@ fun App(
     }
 
     // Focus-search shortcut (desktop, quality pass D5): each Cmd/Ctrl+K from Main.kt's
-    // window-level key handler lands here as a tick and lands the shell on the Search tab.
-    // Idempotent when already there; the open details selection survives (Gmail-style).
+    // window-level key handler lands here as a tick, lands the shell on the Search tab and
+    // arms [pendingQueryFocus] — SearchScreen focuses the query field once composed and
+    // consumes the flag, so coming back to the tab later does not re-focus the field.
+    // Idempotent when already on Search (the field focuses at once); the open details
+    // selection survives (Gmail-style).
     LaunchedEffect(focusSearchTick) {
-        focusSearchTick.collect { currentTab = AppTab.Search }
+        focusSearchTick.collect {
+            currentTab = AppTab.Search
+            pendingQueryFocus = true
+        }
     }
 
     // Escape as back (desktop, quality pass D5): each Escape from Main.kt's window-level
@@ -384,15 +439,27 @@ fun App(
                 val compact = maxWidth < CompactBreakpoint
                 val twoPane = maxWidth >= ListDetailBreakpoint
 
+                // Keep the overlay presence in sync on every tier (also after a resize):
+                // `target` follows the selection everywhere, and [overlayLayer] below is
+                // composed on every tier (rendering nothing on the expanded one), so the
+                // fade machinery always has a driver — `current` never goes stale.
+                overlayPresence.targetState = selectedRow != null
+                // The chrome gate: hidden while the overlay is up *or still fading*
+                // (`current || target`), shown only once the fade has fully settled.
+                val overlayShown = overlayPresence.currentState || overlayPresence.targetState
+
                 Scaffold(
                     containerColor = MaterialTheme.colorScheme.background,
                     snackbarHost = { SurgeSnackbarHost(hostState = snackbarHostState) },
                     // A full-screen overlay (Details drill-down or the login WebView) would leave the
                     // nav bar visible but its taps masked by the overlay — tabs would switch invisibly.
-                    // Hide the bar while either overlay is up. On expanded layouts there is no bottom
-                    // bar at all (the rail lives inside the content row).
+                    // Hide the bar while either overlay is up — and through the details overlay's
+                    // whole fade (in and out) via [overlayShown], so the bar never pops back
+                    // mid-fade and re-lays the still-visible overlay into a shorter area (fix
+                    // round 1). On expanded layouts there is no bottom bar at all (the rail lives
+                    // inside the content row).
                     bottomBar = {
-                        if (compact && selectedRow == null && !showLogin) {
+                        if (compact && !overlayShown && !showLogin) {
                             NavigationBar(
                                 containerColor = MaterialTheme.colorScheme.background,
                             ) {
@@ -437,48 +504,107 @@ fun App(
                     }
 
                     val tabContent: @Composable () -> Unit = {
-                        // SaveableStateProvider keys each tab's rememberSaveable state (e.g. the
-                        // search results LazyListState) so scroll positions survive tab switches
-                        // instead of being discarded when the tab composable leaves composition.
-                        saveableStateHolder.SaveableStateProvider(currentTab) {
-                            when (currentTab) {
-                                AppTab.Search -> SearchScreen(
-                                    viewModel = searchViewModel,
-                                    loggedIn = session != null,
-                                    selectedTopicId = selectedRow?.topicId,
-                                    onShowDetails = openDetails,
-                                    onLogin = { showLogin = true },
-                                )
-                                AppTab.Downloads -> DownloadsScreen(viewModel = downloadsViewModel)
-                                AppTab.Downloaded -> LibraryScreen(
-                                    viewModel = libraryViewModel,
-                                    // Live refresh (quality pass D7c): the tab-observer
-                                    // above bumps this per DONE transition.
-                                    refreshTick = libraryRefreshTick,
-                                )
-                                AppTab.Settings -> SettingsScreen(
-                                    viewModel = settingsViewModel,
-                                    onLogin = { showLogin = true },
+                        // Subtle tab-change transition (quality pass C10): a ~180ms crossfade,
+                        // no slides and no layout animation. SaveableStateProvider keys on the
+                        // crossfade lambda's [tab] — each tab's rememberSaveable state (e.g. the
+                        // search results LazyListState) keeps saving/restoring across switches
+                        // (finding D1) while both sides of the fade are composed.
+                        Crossfade(
+                            targetState = currentTab,
+                            animationSpec = tween(TabFadeMillis),
+                            label = "app-tab",
+                        ) { tab ->
+                            saveableStateHolder.SaveableStateProvider(tab) {
+                                when (tab) {
+                                    AppTab.Search -> SearchScreen(
+                                        viewModel = searchViewModel,
+                                        loggedIn = session != null,
+                                        selectedTopicId = selectedRow?.topicId,
+                                        onShowDetails = openDetails,
+                                        onLogin = { showLogin = true },
+                                        // Focus-search only lands when the field is actually
+                                        // reachable (fix round 1): no login layer over the
+                                        // screen, and no details overlay covering the list —
+                                        // the expanded tier keeps the list visible beside the
+                                        // details pane, so it always qualifies. While covered,
+                                        // the flag simply stays armed and the request is
+                                        // honoured once the covering layer closes.
+                                        requestQueryFocus = pendingQueryFocus &&
+                                            !showLogin && (selectedRow == null || twoPane),
+                                        onQueryFocusHandled = { pendingQueryFocus = false },
+                                    )
+                                    AppTab.Downloads -> DownloadsScreen(viewModel = downloadsViewModel)
+                                    AppTab.Downloaded -> LibraryScreen(
+                                        viewModel = libraryViewModel,
+                                        // Live refresh (quality pass D7c): the tab-observer
+                                        // above bumps this per DONE transition.
+                                        refreshTick = libraryRefreshTick,
+                                    )
+                                    AppTab.Settings -> SettingsScreen(
+                                        viewModel = settingsViewModel,
+                                        onLogin = { showLogin = true },
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Details in the expanded pane (C10): a crossfade between the
+                    // placeholder and a selected row (and between rows). The compact/medium
+                    // drill-down lives in [overlayLayer] below. No slides, no layout
+                    // animation.
+                    val detailsPane: @Composable () -> Unit = {
+                        Crossfade(
+                            targetState = selectedRow,
+                            animationSpec = tween(TabFadeMillis),
+                            label = "detail-pane",
+                        ) { row ->
+                            if (row == null) {
+                                DetailsPanePlaceholder()
+                            } else {
+                                DetailsScreen(
+                                    row = row,
+                                    onBack = closeDetails,
+                                    onOpenDownloads = openDownloadsFromDetails,
+                                    downloading = flowDownloading,
+                                    added = flowAdded,
+                                    error = flowError,
+                                    onDownload = { downloadFlow.prepare(row) },
+                                    embedded = true,
                                 )
                             }
                         }
                     }
 
-                    // Details in either render mode; null selection renders nothing (the expanded
-                    // tier substitutes [DetailsPanePlaceholder] beside the list).
-                    val detailsContent: @Composable (embedded: Boolean) -> Unit = { embedded ->
-                        val row = selectedRow
-                        if (row != null) {
-                            DetailsScreen(
-                                row = row,
-                                onBack = closeDetails,
-                                onOpenDownloads = openDownloadsFromDetails,
-                                downloading = flowDownloading,
-                                added = flowAdded,
-                                error = flowError,
-                                onDownload = { downloadFlow.prepare(row) },
-                                embedded = embedded,
-                            )
+                    // Compact/medium details overlay (C10 + fix round 1): fades in and out
+                    // around the hoisted [overlayPresence] — the state the nav chrome gates
+                    // on, so it reappears only after this exit fade has fully settled — and
+                    // holds [closingRow] so the exit keeps painting the row that was just
+                    // closed (selectedRow is already null the moment it closes). Composed on
+                    // EVERY tier: on the expanded tier the content renders nothing (details
+                    // live in the pane beside the list), but the fade machinery keeps the
+                    // presence state driven, so a resize across tiers can never leave a
+                    // stale `current` behind.
+                    val overlayLayer: @Composable () -> Unit = {
+                        AnimatedVisibility(
+                            visibleState = overlayPresence,
+                            enter = fadeIn(animationSpec = tween(TabFadeMillis)),
+                            exit = fadeOut(animationSpec = tween(TabFadeMillis)),
+                        ) {
+                            if (!twoPane) {
+                                (selectedRow ?: closingRow)?.let { row ->
+                                    DetailsScreen(
+                                        row = row,
+                                        onBack = closeDetails,
+                                        onOpenDownloads = openDownloadsFromDetails,
+                                        downloading = flowDownloading,
+                                        added = flowAdded,
+                                        error = flowError,
+                                        onDownload = { downloadFlow.prepare(row) },
+                                        embedded = false,
+                                    )
+                                }
+                            }
                         }
                     }
 
@@ -488,7 +614,7 @@ fun App(
                         ) {
                             tabContent()
                             loginLayer()
-                            detailsContent(false)
+                            overlayLayer()
                         }
                     } else {
                         Row(
@@ -499,7 +625,7 @@ fun App(
                             // would otherwise stay interactive beside the overlay and switch tabs
                             // invisibly beneath it (final-review F3). On the expanded tier details
                             // live in a pane next to the rail, so only the login overlay hides it.
-                            if (!showLogin && (twoPane || selectedRow == null)) {
+                            if (!showLogin && (twoPane || !overlayShown)) {
                                 NavigationRail(
                                     containerColor = Color.Transparent,
                                     // Wrap-content only: the rail's header slot is NOT width-
@@ -550,24 +676,26 @@ fun App(
                                                     bottom = 8.dp,
                                                 ),
                                         ) {
-                                            if (selectedRow != null) {
-                                                detailsContent(true)
-                                            } else {
-                                                DetailsPanePlaceholder()
-                                            }
+                                            // The embedded crossfade inside covers the
+                                            // placeholder ↔ row and row ↔ row fades (C10).
+                                            detailsPane()
                                         }
                                     }
                                     loginLayer()
+                                    // [overlayLayer] paints nothing on this tier — it just
+                                    // keeps the overlay presence state driven (fix round 1).
+                                    overlayLayer()
                                 } else {
                                     Box(modifier = Modifier.fillMaxSize()) {
                                         tabContent()
                                         loginLayer()
-                                        // Medium tier only: the details drill-down is a full-screen
-                                        // overlay. On the expanded tier other tabs render plain
-                                        // (the selection just waits in the Search pane).
-                                        if (!twoPane) {
-                                            detailsContent(false)
-                                        }
+                                        // [overlayLayer] self-gates: it paints only on the
+                                        // compact/medium tiers (a details drill-down is a
+                                        // full-screen overlay there), and on the expanded
+                                        // tier it renders nothing — it just keeps the overlay
+                                        // presence state driven for the chrome gate above
+                                        // (the selection waits in the Search pane).
+                                        overlayLayer()
                                     }
                                 }
                             }
