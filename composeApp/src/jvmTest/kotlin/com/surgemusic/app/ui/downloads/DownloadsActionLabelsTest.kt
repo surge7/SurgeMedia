@@ -54,10 +54,10 @@ import kotlinx.coroutines.withTimeout
  * Clear history, then Delete all files last.
  *
  * The queue is a real [DownloadManager] over a scriptable engine, built before the
- * composition: something DOWNLOADING at a real rate (so Pause all shows), PAUSED, and
- * terminal history (so Remove / Delete files exist). Every torrent reports three files with
- * one wanted, so Add files is offered on the DOWNLOADING, PAUSED and DONE cards and those
- * action rows actually wrap.
+ * composition: something DOWNLOADING (Pause all is offered while anything is downloading)
+ * at a real rate (so its status line shows a speed), PAUSED, and terminal history (so
+ * Remove / Delete files exist). Every torrent reports three files with one wanted, so Add
+ * files is offered on the DOWNLOADING, PAUSED and DONE cards and those action rows wrap.
  *
  * The scene is sized to the frame (392×1400 at density 1): a frame taller than its scene
  * is centred and clipped, and clipped nodes report zero bounds — which would make the
@@ -111,6 +111,25 @@ class DownloadsActionLabelsTest {
                     )
                     nodes.singleLineInside(frame)
                 }
+
+                // And the card rows really wrap — otherwise the separator-moves-with-its-
+                // button half of the fix would not be exercised: on the PAUSED card Cancel
+                // sits on a later line of the action row than Resume.
+                val resume = onNodeWithText(strings.resume, useUnmergedTree = true).singleLineInside(frame)
+                val wrappedCancel = onAllNodesWithText(strings.cancel, useUnmergedTree = true)
+                    .fetchSemanticsNodes()
+                    .map { it.boundsInRoot }
+                    .any { cancel ->
+                        // The next line or two of the same action row: just below Resume,
+                        // horizontally inside the same card.
+                        cancel.top >= resume.bottom - TOLERANCE &&
+                            cancel.top < resume.bottom + ADJACENT_LINES &&
+                            cancel.right >= resume.left
+                    }
+                assertTrue(
+                    wrappedCancel,
+                    "expected Cancel to wrap onto a later line of the paused card's action row; Resume at $resume",
+                )
             }
         } finally {
             manager.close()
@@ -246,6 +265,9 @@ class DownloadsActionLabelsTest {
         const val HEIGHT = 1400
         const val FRAME = "frame"
         const val TOLERANCE = 0.5f
+
+        /** How far below Resume a wrapped Cancel may sit and still be the same action row. */
+        const val ADJACENT_LINES = 60f
         const val TOTAL_BYTES = 870_000_000L
         val TIMEOUT = 5.seconds
 

@@ -261,7 +261,8 @@ fun DownloadsScreen(
             ) {
                 // Pause all (audit C8) — offered while something is actually downloading;
                 // only the Android notification had it before. Its 16dp trailing gap rides
-                // on the button so a line break can never strand a bare spacer.
+                // on the button so the header has no bare spacer flow item (should Pause all
+                // ever end a line, that gap simply trails it).
                 if (items.any { it.state == DownloadState.DOWNLOADING }) {
                     SurgeTextButton(
                         text = strings.pauseAll,
