@@ -86,6 +86,21 @@
 - **Finished downloads announce themselves**: Windows/Linux get a tray balloon per
   completed download, the cold-start background matches the theme (no white flash in dark
   mode), and the Downloaded tab refreshes live as files land.
+- **Search filters and sort chips work with screen readers, keyboards and thumbs**: the format,
+  quality and sort chips announce as one choice set with their selected state, show hover, press
+  and focus feedback, and meet the minimum touch target (48dp on touch, 24dp on desktop).
+- **Cmd/Ctrl+K focuses the search field** — it only switched to the Search tab before. Tab and
+  detail changes now fade instead of swapping instantly, and on phones the bottom bar waits
+  for the details overlay to finish fading before it comes back.
+- **The Downloads header wraps as whole buttons**: at phone width in Russian, "Delete all
+  files" used to break inside a word ("Удалит / ь все / файлы"). The separator before a
+  destructive action now always stays with its button when a row wraps.
+- **Less work on the UI thread**: starting a download no longer parses the torrent there, and
+  download cards and the details pane classify titles off it (a card seen before shows its
+  chips at once).
+- **Download progress on the app icon**: the macOS Dock icon shows overall progress while
+  downloads are active (the taskbar elsewhere where the runtime supports it), and on macOS a
+  finished download bounces the Dock icon. Windows and Linux keep the tray balloon.
 
 ## 0.5.0 (2026-11-21)
 
