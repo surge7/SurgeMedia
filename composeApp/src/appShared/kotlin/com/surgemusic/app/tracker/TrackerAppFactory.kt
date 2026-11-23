@@ -8,6 +8,9 @@ import com.surgemusic.core.model.SearchQuery
 import com.surgemusic.core.model.SearchResultRow
 import com.surgemusic.core.tracker.TrackerClient
 import com.surgemusic.core.tracker.jvm.RutrackerClient
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * The AppContainer members that were near-verbatim on desktop and android (the appShared
@@ -58,30 +61,37 @@ object TrackerAppFactory {
 
     /**
      * Search→download, step 1 (plan Task 8, split for the file chooser): fetch the
-     * .torrent for [row] through [client] and parse its file list with [engine]. A parse
-     * failure degrades to an empty list — the chooser is skipped and everything downloads.
+     * .torrent for [row] through [client] and parse its file list with [engine]. The
+     * parse runs on [Dispatchers.Default] — the caller (the download-flow holder) is on
+     * Main, and `parseFiles` decodes the metadata on the native side. A parse failure
+     * degrades to an empty list — the chooser is skipped and everything downloads; a
+     * cancellation during the dispatch rethrows (never swallowed into a Result.failure).
      */
     suspend fun prepare(
         row: SearchResultRow,
         client: TrackerClient,
         engine: TorrentEngine,
-    ): Result<PreparedTorrent> =
-        client.torrentFile(row.topicId).mapCatching { bytes ->
-            PreparedTorrent(
-                torrentBytes = bytes,
-                files = runCatching { engine.parseFiles(bytes) }.getOrDefault(emptyList()),
-            )
+    ): Result<PreparedTorrent> {
+        val bytes = client.torrentFile(row.topicId).getOrElse { return Result.failure(it) }
+        val files = withContext(Dispatchers.Default) {
+            runCatching { engine.parseFiles(bytes) }.getOrDefault(emptyList())
         }
+        return Result.success(PreparedTorrent(torrentBytes = bytes, files = files))
+    }
 
     /**
      * Search→download, step 2: enqueue the prepared torrent with the user's file
      * selection (empty = all files; the manager forwards it as engine skip priorities)
      * into [downloadManager] under a per-topic private staging dir resolved by
-     * [stagingRoot]. The item's size reflects the selection, so the Downloads card's
-     * byte counters are the selected payload, not the whole torrent. [onEnqueued] runs
-     * after a successful enqueue — android brings its foreground service up there
-     * (quota-gated), desktop downloads run in-process and pass the default no-op.
-     * Failures propagate to the caller — the Search tab surfaces them as a snackbar.
+     * [stagingRoot]. The staging resolution (android: a `getExternalFilesDir` disk probe)
+     * and the enqueue itself — whose synchronous metadata parse would otherwise run on
+     * the caller's (Main) dispatcher — run on [Dispatchers.Default]; [onEnqueued] stays
+     * on the caller's dispatcher, exactly as before, after a successful enqueue —
+     * android brings its foreground service up there (quota-gated), desktop downloads
+     * run in-process and pass the default no-op. The item's size reflects the selection,
+     * so the Downloads card's byte counters are the selected payload, not the whole
+     * torrent. Failures propagate to the caller as [Result.failure] (a cancellation
+     * rethrows, never swallowed) — the Search tab surfaces them as a snackbar.
      */
     suspend fun startDownload(
         row: SearchResultRow,
@@ -90,24 +100,33 @@ object TrackerAppFactory {
         downloadManager: DownloadManager,
         stagingRoot: (topicId: Long) -> String,
         onEnqueued: (topicId: Long) -> Unit = {},
-    ): Result<Unit> = runCatching {
+    ): Result<Unit> {
         val selectedBytes = prepared.files
             .filter { it.index in wantedFiles }
             .sumOf { it.sizeBytes }
             .takeIf { it > 0 } ?: row.sizeBytes
-        downloadManager.enqueue(
-            DownloadRequest(
-                id = "t-${row.topicId}",
-                topicId = row.topicId,
-                title = row.title,
-                forumName = row.forumName,
-                sizeBytes = selectedBytes,
-            ),
-            prepared.torrentBytes,
-            stagingRoot(row.topicId),
-            wantedFiles,
-        )
-        onEnqueued(row.topicId)
+        return try {
+            withContext(Dispatchers.Default) {
+                downloadManager.enqueue(
+                    DownloadRequest(
+                        id = "t-${row.topicId}",
+                        topicId = row.topicId,
+                        title = row.title,
+                        forumName = row.forumName,
+                        sizeBytes = selectedBytes,
+                    ),
+                    prepared.torrentBytes,
+                    stagingRoot(row.topicId),
+                    wantedFiles,
+                )
+            }
+            onEnqueued(row.topicId)
+            Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Result.failure(t)
+        }
     }
 
     /**

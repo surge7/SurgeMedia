@@ -94,10 +94,14 @@ class TrackerAppFactoryTest {
         /** When set, [parseFiles] throws this (prepare must degrade; enqueue tolerates). */
         @Volatile var parseError: RuntimeException? = null
 
+        /** Thread [parseFiles] last ran on — the off-Main assertions below check it. */
+        @Volatile var parsedOnThread: Thread? = null
+
         private val _started = MutableStateFlow<List<StartCall>>(emptyList())
         val started: StateFlow<List<StartCall>> = _started.asStateFlow()
 
         override fun parseFiles(torrentBytes: ByteArray): List<TorrentFileInfo> {
+            parsedOnThread = Thread.currentThread()
             parseError?.let { throw it }
             return files
         }
@@ -146,6 +150,24 @@ class TrackerAppFactoryTest {
 
         assertTrue(prepared.torrentBytes.contentEquals(bytes), "torrent bytes must pass through")
         assertEquals(files, prepared.files)
+    }
+
+    @Test
+    fun prepareParsesOffTheCallerThread() = runBlocking {
+        val bytes = "d8:announce...e".toByteArray()
+        val files = listOf(TorrentFileInfo(0, "01 - Track.flac", 100))
+        val engine = RecordingEngine().apply { this.files = files }
+        val callerThread = Thread.currentThread()
+
+        val prepared = TrackerAppFactory.prepare(row, StubClient(torrent = Result.success(bytes)), engine)
+            .getOrThrow()
+
+        assertNotSame(
+            callerThread,
+            engine.parsedOnThread,
+            "parseFiles must not run on the caller's (Main) dispatcher thread",
+        )
+        assertEquals(files, prepared.files, "the files are still parsed and returned")
     }
 
     @Test
@@ -257,6 +279,32 @@ class TrackerAppFactoryTest {
 
         assertEquals(row.topicId, topicIdAtHook)
         assertEquals(1, itemsAtHook, "onEnqueued must run after the enqueue landed")
+        downloadManager.close()
+    }
+
+    @Test
+    fun startDownloadParsesOffTheCallerThreadAndRunsOnEnqueuedOnce() = runBlocking {
+        val engine = RecordingEngine()
+            .apply { files = listOf(TorrentFileInfo(0, "a", 100), TorrentFileInfo(1, "b", 200)) }
+        val downloadManager = manager(engine)
+        val callerThread = Thread.currentThread()
+        var enqueuedCount = 0
+
+        TrackerAppFactory.startDownload(
+            row, prepared(engine.files[0], engine.files[1]), setOf(0),
+            downloadManager, stagingRoot = { "/staging-$it" },
+            onEnqueued = { enqueuedCount++ },
+        )
+
+        assertNotSame(
+            callerThread,
+            engine.parsedOnThread,
+            "enqueue's parseFiles must not run on the caller's (Main) dispatcher thread",
+        )
+        val queued = item(downloadManager)
+        assertEquals("t-${row.topicId}", queued.request.id, "the item is enqueued with the right request")
+        assertEquals(100L, queued.request.sizeBytes, "the request carries the selected payload")
+        assertEquals(1, enqueuedCount, "onEnqueued fires exactly once after a successful enqueue")
         downloadManager.close()
     }
 

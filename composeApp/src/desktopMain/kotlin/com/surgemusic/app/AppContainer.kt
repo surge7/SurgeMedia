@@ -270,9 +270,10 @@ actual object AppContainer {
     /**
      * Search→download, step 1 (plan Task 8, split for the file chooser): [TrackerAppFactory.prepare]
      * fetches the .torrent for [row] and parses its file list (a parse failure degrades
-     * to an empty list — the chooser is skipped and everything downloads). Awaits the
-     * engine first (D4): parseFiles below would otherwise block this (Main) dispatcher
-     * on the async engine's readiness latch.
+     * to an empty list — the chooser is skipped and everything downloads) on
+     * Dispatchers.Default. Awaits the engine first (D4): without it the proxy's
+     * parseFiles would runBlocking on the readiness latch — parking a Default worker
+     * for the remaining construction instead of suspending here.
      */
     suspend fun prepare(row: SearchResultRow): Result<PreparedTorrent> =
         TrackerAppFactory.prepare(row, trackerClient(), engineAsync.await())
@@ -290,8 +291,9 @@ actual object AppContainer {
         prepared: PreparedTorrent,
         wantedFiles: Set<Int>,
     ): Result<Unit> {
-        // Await the engine first (D4): the enqueue below parses the torrent
-        // synchronously on this (Main) dispatcher.
+        // Await the engine first (D4): the enqueue parses the torrent synchronously
+        // (on Dispatchers.Default, inside TrackerAppFactory.startDownload) — the await
+        // keeps that parse from runBlocking on the readiness latch.
         engineAsync.await()
         return TrackerAppFactory.startDownload(
             row = row,

@@ -45,6 +45,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Manual DI: lazy singletons shared by all screens, with the platform-agnostic members
@@ -238,10 +239,14 @@ actual object AppContainer {
      * Search→download, step 1 (plan Task 8, split for the file chooser):
      * [TrackerAppFactory.prepare] fetches the .torrent for [row] and parses its file
      * list (a parse failure degrades to an empty list — the chooser is skipped and
-     * everything downloads).
+     * everything downloads). Runs on [Dispatchers.Default]: the [engine] getter is a
+     * `by lazy` whose first touch starts the native libtorrent session (0.3–1 s cold),
+     * so the getter itself would block the Main dispatcher the download-flow holder
+     * runs on.
      */
-    suspend fun prepare(row: SearchResultRow): Result<PreparedTorrent> =
+    suspend fun prepare(row: SearchResultRow): Result<PreparedTorrent> = withContext(Dispatchers.Default) {
         TrackerAppFactory.prepare(row, trackerClient(), engine)
+    }
 
     /**
      * Search→download, step 2: [TrackerAppFactory.startDownload] enqueues the prepared
