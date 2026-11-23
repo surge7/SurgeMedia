@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -354,6 +355,60 @@ fun SurgeChip(text: String, color: Color, modifier: Modifier = Modifier) {
             text = text,
             style = MaterialTheme.typography.labelSmall,
             color = color,
+        )
+    }
+}
+
+/**
+ * Selectable single-choice chip (the search screen's filter/sort rows): the display
+ * language of [SurgeChip] — transparent, 1dp outlined `labelSmall`, 6dp rounded — but
+ * interactive, like a lone segment of [SurgeSegmentedControl]: the selected chip gets the
+ * primary border/text plus the 12% primary wash, the rest tone down to `onSurfaceVariant`.
+ * Semantics are single choice — [Role.RadioButton] plus the `Selected` property; wrap the
+ * chip row in `Modifier.selectableGroup()` so screen readers see one choice set. Hover/
+ * press paint a wash of the chip's own tint and keyboard focus adds the control-boundary
+ * ring. The target clears [MinInteractiveSize] (48dp touch / 24dp desktop, audit C4), with
+ * horizontal [TouchTargetPadding] on touch like [SurgeTextButton].
+ */
+@Composable
+fun SurgeChoiceChip(
+    text: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val hovered by interactionSource.collectIsHoveredAsState()
+    val focused by interactionSource.collectIsFocusedAsState()
+    val tint = if (selected) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    Box(
+        modifier = modifier
+            .clip(MaterialTheme.shapes.small)
+            .background(if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f) else Color.Transparent)
+            .surgeStateWash(hovered = hovered, pressed = pressed, color = tint, shape = MaterialTheme.shapes.small)
+            .border(1.dp, tint, MaterialTheme.shapes.small)
+            .surgeFocusRing(focused = focused, color = MaterialTheme.colorScheme.surgeControlBorder, shape = MaterialTheme.shapes.small)
+            .selectable(
+                interactionSource = interactionSource,
+                indication = null,
+                selected = selected,
+                role = Role.RadioButton,
+                onClick = onClick,
+            )
+            .heightIn(min = MinInteractiveSize)
+            .padding(horizontal = 10.dp, vertical = 4.dp)
+            .then(if (isTouchPlatform()) Modifier.padding(horizontal = TouchTargetPadding) else Modifier),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall,
+            color = tint,
         )
     }
 }

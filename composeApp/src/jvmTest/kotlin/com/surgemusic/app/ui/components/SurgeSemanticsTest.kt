@@ -3,6 +3,7 @@
 
 package com.surgemusic.app.ui.components
 
+import androidx.compose.foundation.layout.Row
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.LaunchedEffect
@@ -61,6 +62,23 @@ class SurgeSemanticsTest {
         assertEquals(Role.RadioButton, selectedNode.config[SemanticsProperties.Role])
         assertEquals(true, selectedNode.config[SemanticsProperties.Selected])
         assertEquals(false, onNodeWithText("System").fetchSemanticsNode().config[SemanticsProperties.Selected])
+    }
+
+    @Test
+    fun choiceChipExposesRadioRoleAndTheSelectedState() = runComposeUiTest {
+        setContent {
+            MaterialTheme {
+                Row {
+                    SurgeChoiceChip(text = "All", selected = true, onClick = {})
+                    SurgeChoiceChip(text = "Audio", selected = false, onClick = {})
+                }
+            }
+        }
+        awaitIdle()
+        val selectedChip = onNodeWithText("All").fetchSemanticsNode()
+        assertEquals(Role.RadioButton, selectedChip.config[SemanticsProperties.Role])
+        assertEquals(true, selectedChip.config[SemanticsProperties.Selected])
+        assertEquals(false, onNodeWithText("Audio").fetchSemanticsNode().config[SemanticsProperties.Selected])
     }
 
     @Test

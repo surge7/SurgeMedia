@@ -45,6 +45,18 @@ class SurgeTargetSizeTest {
     }
 
     @Test
+    fun choiceChipMeetsTheDesktopTargetFloor() = runComposeUiTest {
+        var densityScale = 1f
+        setContent {
+            densityScale = LocalDensity.current.density
+            MaterialTheme { SurgeChoiceChip(text = "Lossless", selected = false, onClick = {}) }
+        }
+        awaitIdle()
+        val heightDp = onNodeWithText("Lossless").fetchSemanticsNode().size.height / densityScale
+        assertTrue(heightDp >= 24f, "SurgeChoiceChip target must clear the 24dp WCAG floor (was $heightDp dp)")
+    }
+
+    @Test
     fun segmentedControlMeetsTheDesktopTargetFloor() = runComposeUiTest {
         var densityScale = 1f
         setContent {
