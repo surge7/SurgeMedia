@@ -346,17 +346,21 @@ fun main() {
                 }
             }
 
-            // Finished-download notification (quality pass D7a): post-restore, every queue
-            // item newly landing in DONE surfaces one system-tray balloon (per completion —
-            // a re-download completing again notifies again) — but only while the window is
-            // NOT focused, when the user cannot see the Downloads tab's DONE card. The
-            // seen-set seeds from the restored queue, so persisted DONE history never
-            // toasts. macOS no-ops (see DesktopDownloadNotifier for why the feature is
-            // deferred there); Linux tray-less desktops degrade to a logged line.
+            // Finished-download notification + dock/taskbar progress (quality pass D7a):
+            // post-restore, every queue item newly landing in DONE surfaces one system-tray
+            // balloon (per completion — a re-download completing again notifies again) —
+            // but only while the window is NOT focused, when the user cannot see the
+            // Downloads tab's DONE card. The seen-set seeds from the restored queue, so
+            // persisted DONE history never toasts. macOS bounces the dock icon instead (the
+            // AWT balloon is not wired to Notification Center — see DesktopDownloadNotifier);
+            // Linux tray-less desktops degrade to a logged line. Every emission also
+            // refreshes the dock/taskbar progress over the active downloads (cleared when
+            // idle) — the notifier dedupes to actual changes.
             LaunchedEffect(window) {
                 AppContainer.downloadManager.restoreCompleted.first { it }
                 var seen = doneIds(AppContainer.downloadManager.items.value)
                 AppContainer.downloadManager.items.collect { list ->
+                    DesktopDownloadNotifier.onQueueChanged(list)
                     val fresh = newlyDone(seen, list)
                     seen = doneIds(list)
                     if (fresh.isEmpty() || window.isFocused) return@collect
