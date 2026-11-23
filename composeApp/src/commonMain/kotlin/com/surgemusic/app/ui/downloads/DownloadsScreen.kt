@@ -38,6 +38,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.surgemusic.app.downloads.DownloadFilesCleaner
 import com.surgemusic.app.downloads.NoopDownloadFilesCleaner
@@ -247,24 +248,29 @@ fun DownloadsScreen(
                 )
             }
 
-            Row(
+            // The header actions wrap as WHOLE buttons, end-aligned so the look is unchanged
+            // when they fit one line. A plain Row with a weighted spacer squeezed the last
+            // button into whatever width was left — at phone width in Russian that broke
+            // "Удалить все файлы" inside a word. Each action is its own flow item, and the
+            // destructive pair is one item, so its rule is never orphaned at a line end.
+            FlowRow(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.End,
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
             ) {
-                Spacer(Modifier.weight(1f))
                 // Pause all (audit C8) — offered while something is actually downloading;
-                // only the Android notification had it before.
+                // only the Android notification had it before. Its 16dp trailing gap rides
+                // on the button so a line break can never strand a bare spacer.
                 if (items.any { it.state == DownloadState.DOWNLOADING }) {
-                    SurgeTextButton(text = strings.pauseAll, onClick = viewModel::pauseAll)
-                    Spacer(Modifier.width(16.dp))
+                    SurgeTextButton(
+                        text = strings.pauseAll,
+                        onClick = viewModel::pauseAll,
+                        modifier = Modifier.padding(end = 16.dp),
+                    )
                 }
                 SurgeTextButton(text = strings.clearHistory, onClick = { showClearHistory = true })
-                DestructiveActionGap()
-                SurgeTextButton(
-                    text = strings.deleteAllFiles,
-                    onClick = { showDeleteAll = true },
-                    tint = MaterialTheme.colorScheme.error,
-                )
+                DestructiveAction(text = strings.deleteAllFiles, onClick = { showDeleteAll = true })
             }
 
             LazyVerticalGrid(
@@ -471,20 +477,10 @@ private fun DownloadCard(
                     )
                 }
                 if (active) {
-                    DestructiveActionGap()
-                    SurgeTextButton(
-                        text = strings.cancel,
-                        onClick = onCancel,
-                        tint = MaterialTheme.colorScheme.error,
-                    )
+                    DestructiveAction(text = strings.cancel, onClick = onCancel, trailing = 16.dp)
                 }
                 if (item.state == DownloadState.DONE) {
-                    DestructiveActionGap()
-                    SurgeTextButton(
-                        text = strings.deleteFiles,
-                        onClick = onDeleteFiles,
-                        tint = MaterialTheme.colorScheme.error,
-                    )
+                    DestructiveAction(text = strings.deleteFiles, onClick = onDeleteFiles, trailing = 16.dp)
                 }
             }
         }
@@ -517,19 +513,24 @@ private fun DownloadCard(
 }
 
 /**
- * Hairline gap that separates the destructive (error-tinted) actions from the ordinary
- * ones before them (audit C4): ~8dp of air on each side of a 1dp outline rule, drawn
- * after the benign cluster and before the destructive one.
+ * The destructive (error-tinted) action and the hairline rule that separates it from the
+ * ordinary actions before it (audit C4): ~8dp of air on each side of a 1dp outline rule.
+ * Rule and button are ONE flow item, so when a row wraps the rule is never left dangling
+ * at a line end without its button. [trailing] widens in rows whose items are spaced apart
+ * (the card row's 8dp item spacing plus 16dp keeps the rule centered as before).
  */
 @Composable
-private fun DestructiveActionGap() {
-    Box(
-        modifier = Modifier
-            .padding(horizontal = 8.dp)
-            .width(1.dp)
-            .height(18.dp)
-            .background(MaterialTheme.colorScheme.outline),
-    )
+private fun DestructiveAction(text: String, onClick: () -> Unit, trailing: Dp = 8.dp) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(
+            modifier = Modifier
+                .padding(start = 8.dp, end = trailing)
+                .width(1.dp)
+                .height(18.dp)
+                .background(MaterialTheme.colorScheme.outline),
+        )
+        SurgeTextButton(text = text, onClick = onClick, tint = MaterialTheme.colorScheme.error)
+    }
 }
 
 /**
