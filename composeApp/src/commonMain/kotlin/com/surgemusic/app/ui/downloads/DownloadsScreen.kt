@@ -48,6 +48,7 @@ import com.surgemusic.app.ui.components.SurgeSectionHeader
 import com.surgemusic.app.ui.components.SurgeTextButton
 import com.surgemusic.app.ui.components.MediaFormatChips
 import com.surgemusic.app.ui.components.SurgeResultBanner
+import com.surgemusic.app.ui.components.rememberMediaInfo
 import com.surgemusic.app.ui.strings.AppStrings
 import com.surgemusic.app.ui.strings.LocalStrings
 import com.surgemusic.app.ui.theme.surgeControlBorder
@@ -57,7 +58,6 @@ import com.surgemusic.core.downloads.DownloadState
 import com.surgemusic.core.downloads.DownloadStates
 import com.surgemusic.core.downloads.FinalizeOutcome
 import com.surgemusic.core.engine.TorrentFileInfo
-import com.surgemusic.core.model.MediaInfo
 import com.surgemusic.core.model.SizeParser
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -397,7 +397,7 @@ private fun DownloadCard(
     onDeleteFiles: () -> Unit,
 ) {
     val strings = LocalStrings.current
-    val active = item.state in ACTIVE_STATES
+    val active = item.state in DownloadStates.ACTIVE
     SurgePanel(
         modifier = Modifier.fillMaxWidth(),
         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
@@ -417,8 +417,10 @@ private fun DownloadCard(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(top = 4.dp),
         )
-        val mediaInfo = remember(item.request.id) { MediaInfo.fromTitle(item.request.title, item.request.forumName) }
-        MediaFormatChips(mediaInfo, Modifier.padding(top = 4.dp))
+        // Chips render once the classification lands (FB): parsed off the main thread via
+        // rememberMediaInfo — synchronous on a cache hit, nothing until a miss computes.
+        val mediaInfo = rememberMediaInfo(item.request.title, item.request.forumName)
+        mediaInfo?.let { MediaFormatChips(it, Modifier.padding(top = 4.dp)) }
 
         // The bar only renders where progress means something (audit C8): a queued item
         // has transferred nothing yet, and failed/cancelled rounds have no progress at all.
@@ -461,7 +463,7 @@ private fun DownloadCard(
                         modifier = Modifier.padding(start = 8.dp),
                     )
                 }
-                if (item.state in TERMINAL_STATES) {
+                if (item.state in DownloadStates.TERMINAL) {
                     SurgeTextButton(
                         text = strings.remove,
                         onClick = onRemove,
@@ -641,12 +643,6 @@ private fun statusColor(state: DownloadState) = when (state) {
     DownloadState.FAILED -> MaterialTheme.colorScheme.error
     else -> MaterialTheme.colorScheme.onSurfaceVariant
 }
-
-private val ACTIVE_STATES =
-    setOf(DownloadState.QUEUED, DownloadState.DOWNLOADING, DownloadState.PAUSED)
-
-private val TERMINAL_STATES =
-    setOf(DownloadState.DONE, DownloadState.FAILED, DownloadState.CANCELLED)
 
 /** States where drawing the progress bar means something — not queued/failed/cancelled (audit C8). */
 private val PROGRESS_STATES =

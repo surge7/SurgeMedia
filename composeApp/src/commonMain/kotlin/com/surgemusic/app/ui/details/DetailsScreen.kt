@@ -21,7 +21,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
@@ -32,10 +31,10 @@ import com.surgemusic.app.ui.components.SurgeChip
 import com.surgemusic.app.ui.components.SurgePanel
 import com.surgemusic.app.ui.components.SurgeTopBar
 import com.surgemusic.app.ui.components.ScanlineDivider
+import com.surgemusic.app.ui.components.rememberMediaInfo
 import com.surgemusic.app.ui.components.surgePanel
 import com.surgemusic.app.ui.strings.AppStrings
 import com.surgemusic.app.ui.strings.LocalStrings
-import com.surgemusic.core.model.MediaInfo
 import com.surgemusic.core.model.MediaKind
 import com.surgemusic.core.model.SearchResultRow
 import com.surgemusic.core.model.SizeParser
@@ -179,10 +178,14 @@ private fun ColumnScope.DetailsContent(
         )
         DetailRow(strings.detailForum, row.forumName)
         DetailRow(strings.detailSize, SizeParser.formatBytes(row.sizeBytes))
-        val mediaInfo = remember(row.topicId) { MediaInfo.fromTitle(row.title, row.forumName) }
+        // Parsed off the main thread via rememberMediaInfo (FB) — the format row renders
+        // once the classification lands (synchronous on a cache hit).
+        val mediaInfo = rememberMediaInfo(row.title, row.forumName)
         // The kind word is a UI string (audit C10) — resolve it through the active language
         // instead of MediaInfo's built-in English label.
-        DetailRow(strings.detailFormat, mediaInfo.summary { kind -> mediaKindLabel(kind, strings) })
+        mediaInfo?.let { info ->
+            DetailRow(strings.detailFormat, info.summary { kind -> mediaKindLabel(kind, strings) })
+        }
         DetailRow(strings.detailSeedsLeechs, "${row.seeds} ↑ ${row.leechs} ↓")
         DetailRow(strings.detailDate, row.dateText)
         DetailRow(strings.detailTopicId, "#${row.topicId}")
