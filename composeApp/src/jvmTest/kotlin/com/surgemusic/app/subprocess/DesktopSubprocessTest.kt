@@ -4,9 +4,11 @@ import com.surgemusic.app.IsWindows
 import java.util.concurrent.TimeUnit
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import org.junit.Assume.assumeFalse
+import org.junit.Assume.assumeTrue
 import org.junit.Before
 
 /**
@@ -16,6 +18,8 @@ import org.junit.Before
  * the audit finding: the monitors used to read stdout to EOF *before* `waitFor(timeout)`,
  * so a child hanging with stdout open blocked the call (and the poll loop) for the
  * child's full lifetime instead of the configured timeout.
+ *
+ * The Windows twin lives in [DesktopSubprocessWindowsTest] below.
  */
 class DesktopSubprocessTest {
 
@@ -41,5 +45,29 @@ class DesktopSubprocessTest {
     @Test
     fun nonZeroExitIsNull() {
         assertNull(runSubprocess(listOf("false"), timeoutMs = 5_000))
+    }
+}
+
+/**
+ * The Windows leg of the subprocess seam: `cmd /c` is the shell the Windows paths shell
+ * out through, so one real `cmd` child proves the runner handles it (the POSIX class
+ * above skips itself here). Runs only on Windows CI runners; skipped elsewhere
+ * (assumeTrue guard in [assumeWindows]).
+ */
+class DesktopSubprocessWindowsTest {
+
+    @Before
+    fun assumeWindows() {
+        assumeTrue("cmd /c is a Windows shell — skipping off Windows", IsWindows)
+    }
+
+    @Test
+    fun windowsCmdEcho() {
+        val output = runSubprocess(listOf("cmd", "/c", "echo hi"), timeoutMs = 5_000)
+        assertNotNull(output, "cmd /c echo hi must exit cleanly")
+        // cmd emits CRLF lines; assert on the trimmed text so the case doesn't hinge on
+        // the exact line ending the console codepage/runtime delivers (POSIX twin above
+        // pins its exact "\n").
+        assertEquals("hi", output.trim())
     }
 }

@@ -9,8 +9,9 @@ package com.surgemusic.core.diag
  *
  * Redaction is part of the contract: private-tracker announce URLs carry the user's
  * passkey in the query string, so no query string may ever reach a log line. Callers
- * pre-clean with [redactUrlQuery] / [redactUrls] — the helpers are internal (not part of
- * the public seam) and unit-tested in jvmSharedTest.
+ * pre-clean with [redactUrlQuery] / [redactUrls] — the helpers are part of the public
+ * seam and unit-tested in jvmSharedTest; the engine's alert path and the app's
+ * download-error sink (both AppContainers' logError) both route through [redactUrls].
  */
 object SurgeLog {
 
@@ -41,9 +42,10 @@ object SurgeLog {
 /**
  * Everything from the first `?` on is cut (the URL sans query); a URL without a query
  * comes back unchanged. Private-tracker announce URLs carry the passkey in the query —
- * this is the drop-the-query half of the redaction contract (see [SurgeLog]).
+ * this is the drop-the-query half of the redaction contract (see [SurgeLog]). The app's
+ * download-error sink rides on the composed [redactUrls] (both AppContainers' logError).
  */
-internal fun redactUrlQuery(url: String): String {
+fun redactUrlQuery(url: String): String {
     val queryAt = url.indexOf('?')
     return if (queryAt >= 0) url.substring(0, queryAt) else url
 }
@@ -51,9 +53,11 @@ internal fun redactUrlQuery(url: String): String {
 /**
  * Replaces every `https?://\S+` match in [text] with its query-less form ([redactUrlQuery]),
  * preserving the surrounding text — libtorrent alert messages embed announce URLs verbatim,
- * so the alert path runs its `message()` through this before logging.
+ * so the alert path runs its `message()` through this before logging; the app's
+ * download-error sink (both AppContainers' logError) routes its composed message through
+ * this too.
  */
-internal fun redactUrls(text: String): String =
+fun redactUrls(text: String): String =
     URL_WITH_QUERY.replace(text) { match -> redactUrlQuery(match.value) }
 
 private val URL_WITH_QUERY = Regex("https?://\\S+")

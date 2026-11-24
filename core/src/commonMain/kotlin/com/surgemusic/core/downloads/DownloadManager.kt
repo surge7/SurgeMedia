@@ -155,83 +155,89 @@ class DownloadManager(
         }
         persistence?.let { store ->
             scope.launch {
-                // A corrupt/unreadable store loads as empty (nothing to restore — the same
-                // getOrDefault contract as before), but CancellationException must not be
-                // swallowed into that: manager.close() during the restore cancels this
-                // coroutine, and loading-as-empty would also strand the restoreCompleted
-                // gate below a dead coroutine — propagate the cancellation instead.
-                val entries = try {
-                    store.load()
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (t: Throwable) {
-                    emptyList()
-                }
-                val stagedRestored = mutableMapOf<String, StagedStart>()
-                val requests = mutableListOf<DownloadRequest>()
-                val terminalRestored = mutableListOf<DownloadItem>()
-                for (entry in entries) {
-                    val restoredState = DownloadState.entries.firstOrNull { it.name == entry.state }
-                    if (restoredState != null && restoredState in DownloadStates.TERMINAL) {
-                        // terminal history: state/size/note restored verbatim, no
-                        // engine/staging revival (no staged start, no start, no pump
-                        // eligibility); torrent bytes are not persisted for these
-                        terminalRestored += DownloadItem(
-                            request = DownloadRequest(
+                // Fail-open: the stop gate must never hang on a dead restore — the finally
+                // flips it at coroutine end, whatever the body did (early return, pump
+                // applied, or cancellation via manager.close() mid-restore).
+                try {
+                    // A corrupt/unreadable store loads as empty (nothing to restore — the same
+                    // getOrDefault contract as before), but CancellationException must not be
+                    // swallowed into that: manager.close() during the restore cancels this
+                    // coroutine, and loading-as-empty would also strand the restoreCompleted
+                    // gate below a dead coroutine — propagate the cancellation instead.
+                    val entries = try {
+                        store.load()
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (t: Throwable) {
+                        emptyList()
+                    }
+                    val stagedRestored = mutableMapOf<String, StagedStart>()
+                    val requests = mutableListOf<DownloadRequest>()
+                    val terminalRestored = mutableListOf<DownloadItem>()
+                    for (entry in entries) {
+                        val restoredState = DownloadState.entries.firstOrNull { it.name == entry.state }
+                        if (restoredState != null && restoredState in DownloadStates.TERMINAL) {
+                            // terminal history: state/size/note restored verbatim, no
+                            // engine/staging revival (no staged start, no start, no pump
+                            // eligibility); torrent bytes are not persisted for these
+                            terminalRestored += DownloadItem(
+                                request = DownloadRequest(
+                                    id = entry.id,
+                                    topicId = entry.topicId,
+                                    title = entry.title,
+                                    forumName = entry.forumName,
+                                    sizeBytes = entry.bytesTotal,
+                                ),
+                                state = restoredState,
+                                bytesTotal = entry.bytesTotal,
+                                error = if (restoredState == DownloadState.DONE) null else entry.note,
+                                outputNote = if (restoredState == DownloadState.DONE) entry.note else null,
+                            )
+                        } else {
+                            val bytes = entry.torrentBytesBase64
+                                ?.let { b64 -> runCatching { Base64.decode(b64) }.getOrNull() }
+                                ?: continue
+                            stagedRestored[entry.id] =
+                                StagedStart(bytes, entry.stagingPath, entry.wantedFiles.toSet())
+                            requests += DownloadRequest(
                                 id = entry.id,
                                 topicId = entry.topicId,
                                 title = entry.title,
                                 forumName = entry.forumName,
-                                sizeBytes = entry.bytesTotal,
-                            ),
-                            state = restoredState,
-                            bytesTotal = entry.bytesTotal,
-                            error = if (restoredState == DownloadState.DONE) null else entry.note,
-                            outputNote = if (restoredState == DownloadState.DONE) entry.note else null,
-                        )
-                    } else {
-                        val bytes = entry.torrentBytesBase64
-                            ?.let { b64 -> runCatching { Base64.decode(b64) }.getOrNull() }
-                            ?: continue
-                        stagedRestored[entry.id] =
-                            StagedStart(bytes, entry.stagingPath, entry.wantedFiles.toSet())
-                        requests += DownloadRequest(
-                            id = entry.id,
-                            topicId = entry.topicId,
-                            title = entry.title,
-                            forumName = entry.forumName,
-                            sizeBytes = entry.bytesTotal, // shows before the first Progress tick
-                        )
+                                sizeBytes = entry.bytesTotal, // shows before the first Progress tick
+                            )
+                        }
                     }
-                }
-                if (requests.isEmpty() && terminalRestored.isEmpty()) {
-                    // restore found nothing — still complete (the service's stop gate)
+                    if (requests.isEmpty() && terminalRestored.isEmpty()) {
+                        // restore found nothing — the finally opens the stop gate below
+                        return@launch
+                    }
+                    // staged first (same invariant as addFiles' DONE-restart): a pump racing
+                    // the item insert must never see a QUEUED item without its staged start.
+                    staged.update { it + stagedRestored }
+                    var addedTerminalIds: List<String> = emptyList()
+                    _items.update { list ->
+                        // an enqueue may have claimed a restored id meanwhile — it wins
+                        val active = requests
+                            .filter { req -> list.none { it.request.id == req.id } }
+                            .map { DownloadItem(it) }
+                        val terminal = terminalRestored.filter { restored ->
+                            list.none { it.request.id == restored.request.id } &&
+                                active.none { it.request.id == restored.request.id }
+                        }
+                        addedTerminalIds = terminal.map { it.request.id }
+                        list + active + terminal
+                    }
+                    // completion order seeds from the file order (terminal entries stored
+                    // oldest→newest), only for ids that actually entered the list
+                    terminalOrder.update { it + addedTerminalIds }
+                    pump()
+                } finally {
+                    // the restore coroutine is done (applied, empty, or cancelled) — the
+                    // service may now trust `items` (the stop gate opens only at coroutine
+                    // end, never before)
                     _restoreCompleted.value = true
-                    return@launch
                 }
-                // staged first (same invariant as addFiles' DONE-restart): a pump racing
-                // the item insert must never see a QUEUED item without its staged start.
-                staged.update { it + stagedRestored }
-                var addedTerminalIds: List<String> = emptyList()
-                _items.update { list ->
-                    // an enqueue may have claimed a restored id meanwhile — it wins
-                    val active = requests
-                        .filter { req -> list.none { it.request.id == req.id } }
-                        .map { DownloadItem(it) }
-                    val terminal = terminalRestored.filter { restored ->
-                        list.none { it.request.id == restored.request.id } &&
-                            active.none { it.request.id == restored.request.id }
-                    }
-                    addedTerminalIds = terminal.map { it.request.id }
-                    list + active + terminal
-                }
-                // completion order seeds from the file order (terminal entries stored
-                // oldest→newest), only for ids that actually entered the list
-                terminalOrder.update { it + addedTerminalIds }
-                pump()
-                // the restore is applied and the queue pumped — the service may now
-                // trust `items` (the stop gate opens only here, never before)
-                _restoreCompleted.value = true
             }
         }
     }

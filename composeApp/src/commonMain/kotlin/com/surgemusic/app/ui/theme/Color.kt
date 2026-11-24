@@ -75,11 +75,18 @@ val SurgeDarkColors = darkColorScheme(
 
 // --- Light scheme ----------------------------------------------------------
 
+/**
+ * The light scheme's deepened accent (daytime twin of [SurgeCyan], darkened for WCAG AA
+ * on paper-white): declared once because two roles share it — the scheme `primary` and
+ * the `surfaceTint` — so a future accent change cannot leave the tint silently stale.
+ */
+val SurgeCyanDeep = Color(0xFF006E88)
+
 val SurgeLightColors = lightColorScheme(
     // Primary/tertiary are darkened past the light-scheme hue so every text pair clears
     // WCAG AA 4.5:1 on surface and background, including over the primary's own 12% wash
     // wherever the button sits (panels and screen background) — see ContrastTest.
-    primary = Color(0xFF006E88),
+    primary = SurgeCyanDeep,
     onPrimary = Color(0xFFFFFFFF),
     primaryContainer = Color(0xFFC9F3FC),
     onPrimaryContainer = Color(0xFF00495A),
@@ -117,7 +124,7 @@ val SurgeLightColors = lightColorScheme(
     surfaceContainerHighest = Color(0xFFE7EBF6),
     // Baseline default (primary) kept, now spelled out: the deepened accent tints tonal
     // elevation without going grey.
-    surfaceTint = Color(0xFF006E88),
+    surfaceTint = SurgeCyanDeep,
     scrim = Color(0xFF05070D),
 )
 

@@ -29,6 +29,7 @@ import com.surgemusic.core.downloads.DownloadState
 import com.surgemusic.core.downloads.DownloadStates
 import com.surgemusic.core.downloads.PreparedTorrent
 import com.surgemusic.core.diag.SurgeLog
+import com.surgemusic.core.diag.redactUrls
 import com.surgemusic.core.engine.TorrentEngine
 import com.surgemusic.core.engine.jvm.JLibTorrentEngine
 import com.surgemusic.core.model.SearchQuery
@@ -176,7 +177,7 @@ actual object AppContainer {
             engine = engine,
             maxConcurrent = settings.concurrentDownloads,
             persistence = AndroidQueuePersistence(appContext),
-            logError = { msg, t -> SurgeLog.error("downloads", "$msg: ${t.message ?: t::class.simpleName}") },
+            logError = { msg, t -> SurgeLog.error("downloads", redactUrls("$msg: ${t.message ?: t::class.simpleName}")) },
             // The finalizer returns a structured outcome (audit C8); the manager's seam
             // still speaks Result<String>, so the outcome rides as its wire string and the
             // Downloads screen decodes + localizes it.

@@ -51,6 +51,7 @@ import com.surgemusic.app.ui.components.surgeGlow
 import com.surgemusic.app.ui.components.surgePanel
 import com.surgemusic.app.ui.strings.LocalStrings
 import com.surgemusic.core.downloads.DownloadState
+import com.surgemusic.core.downloads.DownloadStates
 import com.surgemusic.core.model.MediaKind
 import com.surgemusic.core.model.SearchResultRow
 import com.surgemusic.core.model.SizeParser
@@ -379,17 +380,17 @@ private fun ResultRowItem(
  * B5 row mark for a topic's queue state: "Downloaded" (tertiary, matching the Downloads
  * tab's DONE chip) once finished, "In downloads" (primary) while queued/paused/running;
  * null for not-queued, failed and cancelled topics — nothing to announce there.
+ *
+ * The "in downloads" set is [DownloadStates.FGS] verbatim: the UI chip set coincides with
+ * the foreground-service lifecycle set (ACTIVE + FINALIZING — the states the service must
+ * stay up for), so the core set is reused instead of restating its members here.
  */
 @Composable
 private fun queueMark(state: DownloadState?): Pair<String, Color>? {
     val strings = LocalStrings.current
     return when (state) {
         DownloadState.DONE -> strings.alreadyDownloaded to MaterialTheme.colorScheme.tertiary
-        DownloadState.QUEUED,
-        DownloadState.DOWNLOADING,
-        DownloadState.PAUSED,
-        DownloadState.FINALIZING,
-        -> strings.inDownloads to MaterialTheme.colorScheme.primary
+        in DownloadStates.FGS -> strings.inDownloads to MaterialTheme.colorScheme.primary
         else -> null
     }
 }
