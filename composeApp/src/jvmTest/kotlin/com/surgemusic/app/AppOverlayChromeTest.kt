@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -131,9 +132,15 @@ class AppOverlayChromeTest {
         onNodeWithContentDescription(EnStrings.tabDownloads, useUnmergedTree = true).assertExists()
 
         // Run the search via the field's IME action ("Search" would be ambiguous with the
-        // tab label) and wait for the one result row.
+        // tab label) and poll for the one result row: the view model searches on its own
+        // Main-scope coroutine, which races real time — under a loaded suite the result
+        // could land after an immediate assertExists (the only failure this test ever
+        // showed, once in a full-suite run). Everything below runs under the frozen test
+        // clock and is deterministic.
         onNode(hasSetTextAction()).performImeAction()
-        awaitIdle()
+        waitUntil(timeoutMillis = 10_000) {
+            onAllNodesWithText(RowTitle, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+        }
         onNodeWithText(RowTitle).assertExists()
 
         // Step the overlay's open/close frames by hand.
