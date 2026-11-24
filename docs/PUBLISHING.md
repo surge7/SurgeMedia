@@ -1,7 +1,8 @@
 # Publishing Surge Media — GitHub · GitVerse · RuStore
 
-Everything in this repo is already release-shaped: version sync (`Version.APP` =
-`versionName` = 0.2.0), env-driven release signing, CI building and testing the Android
+Everything in this repo is already release-shaped: version sync (one `appVersion` in
+`gradle.properties` feeds `Version.APP`, `versionName` and the desktop `packageVersion` —
+0.5.0), env-driven release signing, CI building and testing the Android
 app, MIT `LICENSE`, and a bilingual privacy policy at [`docs/PRIVACY.md`](PRIVACY.md).
 This document is the step-by-step plan for the three publishing targets plus the
 per-release checklist.
@@ -24,8 +25,9 @@ Build a store-signed release APK:
     export SURGEMUSIC_KEY_PASSWORD=…
     ./gradlew :app-android:assembleRelease
 
-Without those env vars `assembleRelease` still succeeds but falls back to the **debug**
-keystore — fine for testing, never for stores. Verify who signed before uploading:
+Without those env vars a release build now **fails at task start** — `assembleRelease`
+(and `bundleRelease`) refuse to run rather than quietly produce a debug-signed APK
+worthless to a store. Local smoke builds use `assembleDebug`. Verify who signed before uploading:
 
     $ANDROID_HOME/build-tools/35.0.0/apksigner verify --print-certs \
       app-android/build/outputs/apk/release/app-android-release.apk
@@ -54,8 +56,8 @@ APK path: `app-android/build/outputs/apk/release/app-android-release.apk`
    installers on every push and uploads them as the `SurgeMedia-windows-x64` artifact —
    download it (`gh run download -n SurgeMedia-windows-x64`) and attach both files to the
    release alongside the APK:
-   `SurgeMedia-1.0.0.msi` (per-user installer, Start-menu shortcuts) and
-   `SurgeMedia-1.0.0.exe` (installer variant, same payload). Attach their SHA-256s too
+   `SurgeMedia-0.5.0.msi` (per-user installer, Start-menu shortcuts) and
+   `SurgeMedia-0.5.0.exe` (installer variant, same payload). Attach their SHA-256s too
    (`shasum -a 256 …`). The installers are unsigned — SmartScreen will show
    "Windows protected your PC" → *More info* → *Run anyway* until a code-signing
    certificate is added (optional later; Authenticode signing hooks into the same job).
@@ -113,8 +115,8 @@ Russian-facing description.
      `POST_NOTIFICATIONS` (progress), `READ_MEDIA_*` (showing the user's own downloads).
 4. **Upload** — console → «Создать приложение» → APK upload → metadata → чек-лист →
    submit for moderation. First moderation typically 1–7 days.
-5. **Updates** — bump `versionCode` (+ `versionName` if user-facing), same keystore,
-   upload; users get auto-updates via the RuStore app (no extra SDK required; the
+5. **Updates** — bump `versionCode` (+ `appVersion` in gradle.properties if user-facing),
+   same keystore, upload; users get auto-updates via the RuStore app (no extra SDK required; the
    optional RuStore updates SDK can come later).
 6. **Known-limitation note for the listing**: Android 15+ caps `dataSync` foreground
    services at ~6 hours, so very large single-session downloads may pause; resuming
@@ -122,8 +124,10 @@ Russian-facing description.
 
 ## 4. Per-release checklist
 
-1. Bump `versionCode` (+1) and `versionName` in `app-android/build.gradle.kts`, and
-   `Version.APP` in `core/.../Version.kt`; add a `CHANGELOG.md` entry.
+1. Bump `versionCode` (+1) in `app-android/build.gradle.kts` and `appVersion` in
+   `gradle.properties` — the single source of truth that feeds `versionName`, `Version.APP`
+   and the desktop `packageVersion` (`:core`'s VersionLockTest enforces the lock);
+   add a `CHANGELOG.md` entry.
 2. `./gradlew :core:jvmTest :cli:build :app-android:assembleDebug :app-android:assembleRelease :composeApp:testDebugUnitTest :composeApp:jvmTest`
 3. `git commit`, `git tag -a vX.Y.Z -m "Surge Media X.Y.Z"`.
 4. Build the signed APK (§0), record SHA-256, GitHub Release with the APK (§1.2).

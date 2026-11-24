@@ -135,9 +135,12 @@ compose.desktop.application {
     nativeDistributions {
         targetFormats(TargetFormat.Dmg, TargetFormat.Msi, TargetFormat.Exe)
         packageName = "SurgeMedia"
-        // Installer version: both package managers require MAJOR.MINOR.BUILD >= 1.0.0
-        // (the app version itself stays in versionName / Version.APP).
-        packageVersion = "1.5.0"
+        // Installer version: both package managers require MAJOR.MINOR.BUILD, read from
+        // the single source of truth (appVersion in gradle.properties — same property as
+        // :app-android's versionName and :core's Version.APP, locked by VersionLockTest).
+        // The old literal 1.5.0 had drifted a full major from the app and never shipped
+        // (no desktop installer released; store flow is APK-only per docs/PUBLISHING.md).
+        packageVersion = providers.gradleProperty("appVersion").get()
 
         if (macOSHost) {
             // Finder-launched apps have CWD=/ so the JVM's default ./hs_err_pid*.log is

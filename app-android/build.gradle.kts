@@ -12,6 +12,15 @@ plugins {
     alias(libs.plugins.kotlin.plugin.compose)
 }
 
+// Env-driven release signing: when all four SURGEMUSIC_* vars are present (store
+// upload, CI secret), releases are signed with the real keystore. File scope so the
+// store-packaging guard below sees it too.
+val env = System.getenv()
+val hasReleaseKeystore = env.containsKey("SURGEMUSIC_KEYSTORE_PATH") &&
+    env.containsKey("SURGEMUSIC_KEYSTORE_PASSWORD") &&
+    env.containsKey("SURGEMUSIC_KEY_ALIAS") &&
+    env.containsKey("SURGEMUSIC_KEY_PASSWORD")
+
 android {
     // The namespace must differ from :composeApp's (com.surgemusic.app) — the two
     // modules ship separate R classes; the installed applicationId is unchanged.
@@ -22,7 +31,9 @@ android {
         minSdk = 29
         targetSdk = 35
         versionCode = 7
-        versionName = "0.5.0"
+        // Single source of truth: appVersion in gradle.properties (:core's VersionLockTest
+        // keeps Version.APP in lock with the same property).
+        versionName = providers.gradleProperty("appVersion").get()
     }
     // :composeApp's androidMain is compiled with jvmTarget 17 — match it so the
     // app's javac/kotlin targets are consistent with the library it consumes.
@@ -30,13 +41,6 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    // Env-driven release signing: when all four SURGEMUSIC_* vars are present (store
-    // upload, CI secret), releases are signed with the real keystore.
-    val env = System.getenv()
-    val hasReleaseKeystore = env.containsKey("SURGEMUSIC_KEYSTORE_PATH") &&
-        env.containsKey("SURGEMUSIC_KEYSTORE_PASSWORD") &&
-        env.containsKey("SURGEMUSIC_KEY_ALIAS") &&
-        env.containsKey("SURGEMUSIC_KEY_PASSWORD")
     signingConfigs {
         if (hasReleaseKeystore) {
             create("release") {
@@ -51,8 +55,9 @@ android {
         release {
             // Minification is off: R8 + jlibtorrent/JNI keep rules are unverified; revisit before enabling.
             isMinifyEnabled = false
-            // Without the env vars, fall back to the debug keystore — local/CI release
-            // builds then produce a debug-signed APK (fine for testing; never for store upload).
+            // Without the env vars, fall back to the debug keystore — other release tasks
+            // (installRelease & co.) still work locally; the two store packaging tasks
+            // refuse to run without the vars (guard below).
             signingConfig = if (hasReleaseKeystore) signingConfigs.getByName("release")
             else signingConfigs.getByName("debug")
         }
@@ -63,6 +68,26 @@ android {
     lint {
         checkReleaseBuilds = false
         abortOnError = false
+    }
+}
+
+// Store builds fail loudly instead of quietly producing a debug-signed APK (audit E4):
+// PUBLISHING's upload flow runs :app-android:assembleRelease with the four
+// SURGEMUSIC_* signing vars; without them a release APK used to assemble with the
+// debug key and would look uploadable while being worthless to a store.
+listOf("assembleRelease", "bundleRelease").forEach { name ->
+    tasks.matching { it.name == name }.configureEach {
+        doFirst {
+            if (!hasReleaseKeystore) {
+                throw GradleException(
+                    "Release signing variables missing (SURGEMUSIC_KEYSTORE_PATH, …). " +
+                        "A debug-signed release artifact is useless to a store — set the four " +
+                        "SURGEMUSIC_* env vars (docs/PUBLISHING.md) or build assembleDebug.",
+                )
+                // keep: assembleDebug is unaffected; local release-as-debug for a smoke test
+                // is deliberately no longer possible for the store tasks.
+            }
+        }
     }
 }
 
