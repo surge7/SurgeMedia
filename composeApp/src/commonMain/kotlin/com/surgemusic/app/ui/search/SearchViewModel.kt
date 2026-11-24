@@ -109,8 +109,7 @@ data class ClassifiedRow(
  *
  * The search function is constructor-injected (`(query, start) -> Result<SearchResultPage>`)
  * so tests run against a fake (plan Task 6 Step 1); production wires
- * `RutrackerClient.search`. Launched on `Dispatchers.Main` — tests override it via
- * `Dispatchers.setMain`. Plain class with `StateFlow`s, no lifecycle-viewmodel dependency.
+ * `RutrackerClient.search`. Plain class with `StateFlow`s, no lifecycle-viewmodel dependency.
  *
  * Pagination: rutracker's `start=` offset grows by the returned row count; a page that
  * comes back empty means there is nothing more (`Ready(hasMore = rows.isNotEmpty())`).
@@ -129,8 +128,11 @@ class SearchViewModel(
     private val searchFn: suspend (query: String, start: Int) -> Result<SearchResultPage>,
     private val classifyDispatcher: CoroutineDispatcher = Dispatchers.Default,
     downloads: StateFlow<List<DownloadItem>>? = null,
+    // Dispatchers.Main by default; tests inject a test dispatcher (the compose-desktop
+    // test classpath ships a competing Dispatchers.Main factory, so setMain is unreliable).
+    mainDispatcher: CoroutineDispatcher = Dispatchers.Main,
 ) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val scope = CoroutineScope(SupervisorJob() + mainDispatcher)
 
     private val _query = MutableStateFlow(query)
     val query: StateFlow<String> = _query.asStateFlow()

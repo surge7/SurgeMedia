@@ -14,10 +14,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
-import kotlinx.coroutines.test.resetMain
-import kotlinx.coroutines.test.setMain
-import kotlin.test.AfterTest
-import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -28,8 +24,12 @@ import kotlin.test.assertTrue
 
 /**
  * SearchViewModel with a constructor-injected fake search function (plan Task 6 Step 1).
- * `Dispatchers.setMain` overrides the production `Dispatchers.Main` scope with an
- * unconfined test dispatcher, so launched work completes synchronously in the test body.
+ * The production `Dispatchers.Main` scope is constructor-injected ([SearchViewModel]'s
+ * `mainDispatcher`) as an unconfined test dispatcher, so launched work completes
+ * synchronously in the test body — the compose-desktop test classpath ships a competing
+ * `Dispatchers.Main` factory, so `Dispatchers.setMain` is unavailable here and the
+ * dispatcher rides in as a parameter instead (the established
+ * `DownloadFlowViewModel` pattern).
  * The B2 classification pipeline runs on the injected [SearchViewModel] classify
  * dispatcher — tests pass `Dispatchers.Unconfined` so classification also completes
  * synchronously (production defaults to `Dispatchers.Default`, off the main thread).
@@ -38,16 +38,6 @@ import kotlin.test.assertTrue
 class SearchViewModelTest {
 
     private val mainDispatcher = UnconfinedTestDispatcher()
-
-    @BeforeTest
-    fun setUp() {
-        Dispatchers.setMain(mainDispatcher)
-    }
-
-    @AfterTest
-    fun tearDown() {
-        Dispatchers.resetMain()
-    }
 
     private fun row(topicId: Long) = SearchResultRow(
         topicId = topicId,
@@ -66,6 +56,7 @@ class SearchViewModelTest {
         val vm = SearchViewModel(
             searchFn = { _, _ -> Result.success(page1) },
             classifyDispatcher = Dispatchers.Unconfined,
+            mainDispatcher = mainDispatcher,
         )
 
         vm.onQueryChange("pink floyd")
@@ -86,6 +77,7 @@ class SearchViewModelTest {
         val vm = SearchViewModel(
             searchFn = { _, start -> Result.success(pages.getValue(start)) },
             classifyDispatcher = Dispatchers.Unconfined,
+            mainDispatcher = mainDispatcher,
         )
 
         vm.onQueryChange("pink floyd")
@@ -106,6 +98,7 @@ class SearchViewModelTest {
         val vm = SearchViewModel(
             searchFn = { _, _ -> Result.failure(TrackerError("session expired", TrackerErrorKind.AUTH)) },
             classifyDispatcher = Dispatchers.Unconfined,
+            mainDispatcher = mainDispatcher,
         )
 
         vm.onQueryChange("pink floyd")
@@ -121,6 +114,7 @@ class SearchViewModelTest {
         val vm = SearchViewModel(
             searchFn = { _, _ -> Result.failure(TrackerError("connection reset", TrackerErrorKind.NETWORK)) },
             classifyDispatcher = Dispatchers.Unconfined,
+            mainDispatcher = mainDispatcher,
         )
 
         vm.onQueryChange("pink floyd")
@@ -135,6 +129,7 @@ class SearchViewModelTest {
         val vm = SearchViewModel(
             searchFn = { _, _ -> Result.success(SearchResultPage(rows = emptyList(), start = 0)) },
             classifyDispatcher = Dispatchers.Unconfined,
+            mainDispatcher = mainDispatcher,
         )
 
         vm.onQueryChange("nothing matches this")
@@ -157,6 +152,7 @@ class SearchViewModelTest {
                 }
             },
             classifyDispatcher = Dispatchers.Unconfined,
+            mainDispatcher = mainDispatcher,
         )
 
         vm.onQueryChange("pink floyd")
@@ -186,6 +182,7 @@ class SearchViewModelTest {
                 else Result.success(if (start == 0) goodPage else SearchResultPage(rows = listOf(row(2)), start = start))
             },
             classifyDispatcher = Dispatchers.Unconfined,
+            mainDispatcher = mainDispatcher,
         )
 
         vm.onQueryChange("pink floyd")
@@ -219,6 +216,7 @@ class SearchViewModelTest {
                 else Result.success(SearchResultPage(rows = listOf(row(2)), start = 0))
             },
             classifyDispatcher = Dispatchers.Unconfined,
+            mainDispatcher = mainDispatcher,
         )
 
         vm.onQueryChange("pink floyd")
@@ -243,6 +241,7 @@ class SearchViewModelTest {
         val vm = SearchViewModel(
             searchFn = { _, _ -> Result.success(page) },
             classifyDispatcher = Dispatchers.Unconfined,
+            mainDispatcher = mainDispatcher,
         )
 
         vm.onQueryChange("pink floyd")
@@ -259,6 +258,7 @@ class SearchViewModelTest {
         val vm = SearchViewModel(
             searchFn = { _, _ -> Result.success(page) },
             classifyDispatcher = Dispatchers.Unconfined,
+            mainDispatcher = mainDispatcher,
         )
 
         vm.onQueryChange("pink floyd")
@@ -280,6 +280,7 @@ class SearchViewModelTest {
         val vm = SearchViewModel(
             searchFn = { _, start -> Result.success(pages.getValue(start)) },
             classifyDispatcher = Dispatchers.Unconfined,
+            mainDispatcher = mainDispatcher,
         )
 
         vm.onQueryChange("pink floyd")
@@ -318,6 +319,7 @@ class SearchViewModelTest {
         val vm = SearchViewModel(
             searchFn = { _, _ -> Result.success(page) },
             classifyDispatcher = Dispatchers.Unconfined,
+            mainDispatcher = mainDispatcher,
         )
 
         vm.onQueryChange("pink floyd")
@@ -344,6 +346,7 @@ class SearchViewModelTest {
         val vm = SearchViewModel(
             searchFn = { _, _ -> Result.success(page) },
             classifyDispatcher = Dispatchers.Unconfined,
+            mainDispatcher = mainDispatcher,
         )
 
         vm.onQueryChange("pink floyd")
@@ -366,6 +369,7 @@ class SearchViewModelTest {
                 Result.success(SearchResultPage(rows = listOf(row(1).copy(seeds = 99)), start = 0))
             },
             classifyDispatcher = Dispatchers.Unconfined,
+            mainDispatcher = mainDispatcher,
         )
 
         vm.onQueryChange("pink floyd")
@@ -393,6 +397,7 @@ class SearchViewModelTest {
                 Result.success(pages.getValue(start))
             },
             classifyDispatcher = Dispatchers.Unconfined,
+            mainDispatcher = mainDispatcher,
         )
 
         vm.onQueryChange("pink floyd")
@@ -423,6 +428,7 @@ class SearchViewModelTest {
                 }
             },
             classifyDispatcher = Dispatchers.Unconfined,
+            mainDispatcher = mainDispatcher,
         )
 
         vm.onQueryChange("pink floyd")
@@ -442,6 +448,7 @@ class SearchViewModelTest {
         val vm = SearchViewModel(
             searchFn = { _, start -> Result.success(pages.getValue(start)) },
             classifyDispatcher = Dispatchers.Unconfined,
+            mainDispatcher = mainDispatcher,
         )
 
         vm.onQueryChange("pink floyd")
@@ -466,6 +473,7 @@ class SearchViewModelTest {
                 Result.success(SearchResultPage(rows = listOf(row(if (q == "first") 99 else 7)), start = 0))
             },
             classifyDispatcher = Dispatchers.Unconfined,
+            mainDispatcher = mainDispatcher,
         )
 
         vm.onQueryChange("first")
@@ -498,6 +506,7 @@ class SearchViewModelTest {
             Result.success(SearchResultPage(rows = listOf(mediaRow(1), mediaRow(2), mediaRow(3)), start = 0))
         },
         classifyDispatcher = Dispatchers.Unconfined,
+        mainDispatcher = mainDispatcher,
     ).apply {
         onQueryChange("floyd")
         search()
@@ -515,6 +524,7 @@ class SearchViewModelTest {
         val vm = SearchViewModel(
             searchFn = { _, _ -> Result.success(page) },
             classifyDispatcher = Dispatchers.Unconfined,
+            mainDispatcher = mainDispatcher,
         )
 
         vm.onQueryChange("x")
@@ -541,6 +551,7 @@ class SearchViewModelTest {
         val vm = SearchViewModel(
             searchFn = { _, start -> Result.success(pages.getValue(start)) },
             classifyDispatcher = Dispatchers.Unconfined,
+            mainDispatcher = mainDispatcher,
         )
 
         vm.onQueryChange("pink floyd")
@@ -621,6 +632,7 @@ class SearchViewModelTest {
                 Result.success(SearchResultPage(rows = listOf(row(9).copy(title = "Artist - Album (tracks)")), start = 0))
             },
             classifyDispatcher = Dispatchers.Unconfined,
+            mainDispatcher = mainDispatcher,
         ).apply { onQueryChange("x"); search() }
         vm.setFilterAudioQuality(AudioQuality.LOSSLESS)
         assertEquals(
@@ -667,6 +679,7 @@ class SearchViewModelTest {
         val vm = SearchViewModel(
             searchFn = { _, _ -> Result.success(SearchResultPage(rows = emptyList(), start = 0)) },
             classifyDispatcher = Dispatchers.Unconfined,
+            mainDispatcher = mainDispatcher,
             downloads = queue,
         )
 
@@ -687,6 +700,7 @@ class SearchViewModelTest {
         val vm = SearchViewModel(
             searchFn = { _, _ -> Result.success(SearchResultPage(rows = emptyList(), start = 0)) },
             classifyDispatcher = Dispatchers.Unconfined,
+            mainDispatcher = mainDispatcher,
         )
 
         assertTrue(vm.downloadStatus.value.isEmpty(), "no downloads feed → no row marks")
