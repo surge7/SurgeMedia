@@ -13,8 +13,6 @@ import com.surgemusic.core.engine.EngineEvent
 import com.surgemusic.core.engine.TorrentEngine
 import com.surgemusic.core.engine.TorrentFileInfo
 import com.surgemusic.core.model.SearchResultRow
-import java.nio.file.Files
-import java.nio.file.Path
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -24,9 +22,18 @@ import kotlinx.coroutines.flow.StateFlow
  * Fakes and fixtures behind the offscreen render harness (`AppOffscreenRenderTest`):
  * a scriptable [TorrentEngine], a real [DownloadManager] driven by engine events into the
  * states the Downloads screen renders, a fake [DownloadedLibrary] for the Downloaded tab,
- * and the fixture search rows. Everything is in-memory or on JVM temp dirs — no
- * `~/.surgemusic`, no network, per the render-harness ground rules.
+ * and the fixture search rows. Everything is in-memory — the manager's staging path is a
+ * placeholder nothing ever touches, no `~/.surgemusic`, no network, per the render-harness
+ * ground rules — and the queue fixtures are [AutoCloseable]: the test that built one
+ * closes its manager and engine when it finishes.
  */
+
+/**
+ * The staging path the fixtures hand the manager. Nothing touches it: the fake engine
+ * ignores the path and the fixtures' finalize lambdas return without I/O, so no directory
+ * is ever created.
+ */
+private const val UNUSED_STAGING_DIR = "unused-staging"
 
 /**
  * Scriptable [TorrentEngine] test double: [parseFiles] returns a fixed multi-file list
@@ -78,11 +85,17 @@ class QueueFixture private constructor(
     val done: DownloadItem,
     val failed: DownloadItem,
     val cancelled: DownloadItem,
-) {
+) : AutoCloseable {
     val items: StateFlow<List<DownloadItem>> = manager.items
 
     /** Convenience view model for the screens, with the no-op files cleaner (tests). */
     fun viewModel() = DownloadsViewModel(manager, NoopDownloadFilesCleaner)
+
+    /** Tears the queue's manager and engine down, as an app exit would. */
+    override fun close() {
+        manager.close()
+        engine.close()
+    }
 
     companion object {
 
@@ -101,14 +114,11 @@ class QueueFixture private constructor(
         ).encode()
 
         /**
-         * Builds and drives the queue. [stagingDir] is the manager's staging seam (the fake
-         * engine never writes); [longDownloadingTitle] gives the DOWNLOADING card a long
-         * Russian title so the phone-width render shows title wrapping and action wrapping.
+         * Builds and drives the queue. [longDownloadingTitle] gives the DOWNLOADING card a
+         * long Russian title so the phone-width render shows title wrapping and action
+         * wrapping.
          */
-        fun build(
-            stagingDir: Path,
-            longDownloadingTitle: Boolean = false,
-        ): QueueFixture {
+        fun build(longDownloadingTitle: Boolean = false): QueueFixture {
             val engine = FakeTorrentEngine()
             val totalBytes = 912_804_352L // ~870 MB album
             val downloadingTitle = if (longDownloadingTitle) {
@@ -134,26 +144,26 @@ class QueueFixture private constructor(
             )
 
             // --- terminal history (slots free) ---------------------------------------
-            manager.enqueue(request("t-done", 42001, "Артист — Альбом (FLAC)"), ByteArray(0), stagingDir.toString())
+            manager.enqueue(request("t-done", 42001, "Артист — Альбом (FLAC)"), ByteArray(0), UNUSED_STAGING_DIR)
             awaitManagerState(manager, "t-done", DownloadState.DOWNLOADING)
             drive(engine, "t-done applied", applied = { stateOf(manager, "t-done") != DownloadState.DOWNLOADING }) {
                 EngineEvent.Completed("t-done")
             }
             awaitManagerState(manager, "t-done", DownloadState.DONE)
 
-            manager.enqueue(request("t-failed", 42002, "Сборник — Хиты Сезона, MP3 320 kbps"), ByteArray(0), stagingDir.toString())
+            manager.enqueue(request("t-failed", 42002, "Сборник — Хиты Сезона, MP3 320 kbps"), ByteArray(0), UNUSED_STAGING_DIR)
             awaitManagerState(manager, "t-failed", DownloadState.DOWNLOADING)
             drive(engine, "t-failed applied", applied = { stateOf(manager, "t-failed") == DownloadState.FAILED }) {
                 EngineEvent.Failed("t-failed", failedError)
             }
 
-            manager.enqueue(request("t-cancelled", 42003, "Фильм — Концерт (BDRip 1080p)"), ByteArray(0), stagingDir.toString())
+            manager.enqueue(request("t-cancelled", 42003, "Фильм — Концерт (BDRip 1080p)"), ByteArray(0), UNUSED_STAGING_DIR)
             awaitManagerState(manager, "t-cancelled", DownloadState.DOWNLOADING)
             manager.cancel("t-cancelled")
             awaitManagerState(manager, "t-cancelled", DownloadState.CANCELLED)
 
             // --- active items ---------------------------------------------------------
-            manager.enqueue(request("t-1", 42004, downloadingTitle), ByteArray(0), stagingDir.toString())
+            manager.enqueue(request("t-1", 42004, downloadingTitle), ByteArray(0), UNUSED_STAGING_DIR)
             awaitManagerState(manager, "t-1", DownloadState.DOWNLOADING)
             val done45 = totalBytes * 45 / 100
             drive(
@@ -167,7 +177,7 @@ class QueueFixture private constructor(
             manager.enqueue(
                 request("t-2", 42005, "Артист — Второй Альбом (FLAC)"),
                 ByteArray(0),
-                stagingDir.toString(),
+                UNUSED_STAGING_DIR,
                 wantedFileIndices = setOf(0, 1, 2), // partial selection → "Add files" offered
             )
             awaitManagerState(manager, "t-2", DownloadState.DOWNLOADING)
@@ -177,7 +187,7 @@ class QueueFixture private constructor(
             manager.enqueue(
                 request("t-3", 42006, "Артист — Третий Альбом, FLAC (image+.cue)"),
                 ByteArray(0),
-                stagingDir.toString(),
+                UNUSED_STAGING_DIR,
             )
             awaitManagerState(manager, "t-3", DownloadState.QUEUED)
 
@@ -226,14 +236,21 @@ class QueueFixture private constructor(
  * engine events, exactly like [QueueFixture] but with just those two items.
  */
 class ShellMarksFixture private constructor(
+    private val engine: FakeTorrentEngine,
     private val manager: DownloadManager,
     val downloadingTopicId: Long,
     val doneTopicId: Long,
-) {
+) : AutoCloseable {
     val items: StateFlow<List<DownloadItem>> = manager.items
 
+    /** Tears the queue's manager and engine down, as [QueueFixture.close] does. */
+    override fun close() {
+        manager.close()
+        engine.close()
+    }
+
     companion object {
-        fun build(stagingDir: Path, downloadingTopicId: Long, doneTopicId: Long): ShellMarksFixture {
+        fun build(downloadingTopicId: Long, doneTopicId: Long): ShellMarksFixture {
             val engine = FakeTorrentEngine()
             val manager = DownloadManager(
                 engine = engine,
@@ -248,7 +265,7 @@ class ShellMarksFixture private constructor(
                 sizeBytes = 912_804_352L,
             )
             // The DONE mark first (slot 1), then the DOWNLOADING mark takes the freed slot.
-            manager.enqueue(request("m-done", doneTopicId), ByteArray(0), stagingDir.toString())
+            manager.enqueue(request("m-done", doneTopicId), ByteArray(0), UNUSED_STAGING_DIR)
             awaitUntil("m-done never reached DOWNLOADING") {
                 manager.items.value.firstOrNull { it.request.id == "m-done" }?.state == DownloadState.DOWNLOADING
             }
@@ -263,11 +280,11 @@ class ShellMarksFixture private constructor(
             awaitUntil("m-done never reached DONE") {
                 manager.items.value.firstOrNull { it.request.id == "m-done" }?.state == DownloadState.DONE
             }
-            manager.enqueue(request("m-live", downloadingTopicId), ByteArray(0), stagingDir.toString())
+            manager.enqueue(request("m-live", downloadingTopicId), ByteArray(0), UNUSED_STAGING_DIR)
             awaitUntil("m-live never reached DOWNLOADING") {
                 manager.items.value.firstOrNull { it.request.id == "m-live" }?.state == DownloadState.DOWNLOADING
             }
-            return ShellMarksFixture(manager, downloadingTopicId, doneTopicId)
+            return ShellMarksFixture(engine, manager, downloadingTopicId, doneTopicId)
         }
     }
 }
@@ -415,6 +432,3 @@ internal fun awaitUntil(what: String, timeout: kotlin.time.Duration = 10.seconds
         Thread.sleep(20)
     }
 }
-
-/** Temp staging dir for a render's queue fixture — created fresh, JVM-temp only. */
-internal fun newStagingDir(): Path = Files.createTempDirectory("surgemusic-render-staging")
