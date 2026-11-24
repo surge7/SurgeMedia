@@ -13,6 +13,37 @@ jobs:
       - run: >
           ./gradlew :core:jvmTest :cli:build :app-android:assembleDebug
           :composeApp:testDebugUnitTest :composeApp:jvmTest
+      # Static analysis (quality pass E2): blocking. Existing findings are absorbed by the
+      # per-module committed baselines (config/detekt/baseline.xml); a new finding fails here.
+      - run: ./gradlew detekt
+      # Android lint as a report, not a gate (the android lint block keeps abortOnError=false):
+      # issues in the report are fine, only an actual lintDebug failure would be swallowed by
+      # continue-on-error — the uploaded report shows what it found either way.
+      - name: Android lint report
+        continue-on-error: true
+        run: ./gradlew :app-android:lintDebug
+      - name: Upload android lint report
+        uses: actions/upload-artifact@v7
+        with:
+          name: android-lint
+          path: |
+            app-android/build/reports/lint-results-debug.html
+            app-android/build/reports/lint-results-debug.xml
+
+  # macOS desktop: same JVM test set as the ubuntu job MINUS the Android APK build — the
+  # runner image's Android SDK is not guaranteed, and the JVM tests are the point: the DMG
+  # ships from a macOS host and the recorded native crashes were macOS. The real-Chromium
+  # jvmTest (BrowserLoginCaptureTest) self-skips when no Chromium is installed.
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with: { distribution: temurin, java-version: "21" }
+      - uses: gradle/actions/setup-gradle@v6
+      - run: >
+          ./gradlew :core:jvmTest :cli:build :composeApp:testDebugUnitTest
+          :composeApp:jvmTest
 
   # Windows 11 x64 desktop: same jvm tests with the Windows jlibtorrent native
   # (host-conditional in core/build.gradle.kts), then package the installers.

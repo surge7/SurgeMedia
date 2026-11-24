@@ -4,6 +4,9 @@ import org.gradle.jvm.toolchain.JvmVendorSpec
 plugins {
     alias(libs.plugins.kotlin.jvm)
     application
+    // Static analysis with a committed baseline (quality pass E2): existing findings are
+    // absorbed by the baseline, new ones fail CI.
+    alias(libs.plugins.detekt)
 }
 // Temurin like :composeApp/:core — one JDK build across all modules.
 kotlin {
@@ -18,6 +21,15 @@ dependencies {
     testImplementation(kotlin("test"))
 }
 application { mainClass = "com.surgemusic.cli.MainKt" }
+
+// Static analysis (quality pass E2): detekt's bundled default rules as-is; existing findings
+// live in the committed baseline, new ones fail CI.
+detekt {
+    buildUponDefaultConfig = true
+    config.setFrom(rootProject.layout.projectDirectory.file("config/detekt/detekt.yml"))
+    baseline = file("$projectDir/config/detekt/baseline.xml")
+    source.setFrom("src/main/kotlin")
+}
 
 tasks.test {
     // JUnit5 backend: with useJUnitPlatform() configured, kotlin("test") resolves the

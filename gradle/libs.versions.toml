@@ -12,6 +12,9 @@ activityCompose = "1.9.3"
 # Retries flaky JVM tests (:core:jvmTest EngineSmokeTest / :composeApp:jvmTest real-Chromium
 # tests touch the jlibtorrent native and a locally-launched browser) — CI native flakes.
 testRetry = "1.6.6"
+# Static analysis with a committed baseline: existing findings are suppressed, new ones fail
+# CI (quality pass E2). Pinned to the portal's current stable release.
+detekt = "1.23.8"
 
 [libraries]
 kotlinx-coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "coroutines" }
@@ -53,3 +56,4 @@ compose-multiplatform = { id = "org.jetbrains.compose", version.ref = "composeMu
 kotlin-plugin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
 kotlin-serialization = { id = "org.jetbrains.kotlin.plugin.serialization", version.ref = "kotlin" }
 test-retry = { id = "org.gradle.test-retry", version.ref = "testRetry" }
+detekt = { id = "io.gitlab.arturbosch.detekt", version.ref = "detekt" }

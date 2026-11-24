@@ -1,0 +1,5 @@
+# Shared detekt config for every module (core, cli, composeApp, app-android).
+# Deliberately empty: the module build files set buildUponDefaultConfig = true, so detekt's
+# bundled default rule set runs as-is — existing findings are absorbed by each module's
+# committed baseline (config/detekt/baseline.xml), new findings fail CI. Add overrides here
+# only with a strong reason; rule tuning is not the point of this setup.

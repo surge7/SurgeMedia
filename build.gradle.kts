@@ -10,4 +10,6 @@ plugins {
     alias(libs.plugins.compose.multiplatform) apply false
     // Retries flaky JVM tests (native/Chromium flakes in CI); applied to :core and :composeApp.
     alias(libs.plugins.test.retry) apply false
+    // Static analysis (quality pass E2); applied to :core/:cli/:composeApp/:app-android.
+    alias(libs.plugins.detekt) apply false
 }

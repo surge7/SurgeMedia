@@ -19,6 +19,9 @@ plugins {
     alias(libs.plugins.compose.multiplatform)
     // Retry flaky JVM tests (BrowserLoginCaptureTest launches a real Chromium).
     alias(libs.plugins.test.retry)
+    // Static analysis with a committed baseline (quality pass E2): existing findings are
+    // absorbed by the baseline, new ones fail CI.
+    alias(libs.plugins.detekt)
 }
 
 kotlin {
@@ -221,4 +224,20 @@ android {
     compileSdk = 37
     defaultConfig { minSdk = 29 }
     buildFeatures { compose = true }
+}
+
+// Static analysis (quality pass E2): detekt's bundled default rules as-is; existing findings
+// live in the committed baseline, new ones fail CI. Sources are listed explicitly — detekt's
+// src/main default does not exist in a KMP module, and the AGP-variant detekt tasks would
+// only see the androidMain slice anyway.
+detekt {
+    buildUponDefaultConfig = true
+    config.setFrom(rootProject.layout.projectDirectory.file("config/detekt/detekt.yml"))
+    baseline = file("$projectDir/config/detekt/baseline.xml")
+    source.setFrom(
+        "src/commonMain/kotlin",
+        "src/appShared/kotlin",
+        "src/desktopMain/kotlin",
+        "src/androidMain/kotlin",
+    )
 }

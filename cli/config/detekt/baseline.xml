@@ -1,0 +1,19 @@
+<?xml version="1.0" ?>
+<SmellBaseline>
+  <ManuallySuppressedIssues/>
+  <CurrentIssues>
+    <ID>MaxLineLength:Main.kt$" 3. write it to ~/.config/surgemusic/cookies (line 1: cookies, line 2: your browser's User-Agent), chmod 600\n"</ID>
+    <ID>MaxLineLength:Main.kt$RutrackerClient(baseUrl = System.getenv("RUTRACKER_BASE")?.takeIf { it.isNotBlank() } ?: RutrackerClient.DEFAULT_BASE_URL)</ID>
+    <ID>MaxLineLength:Main.kt$System.err.println("No credentials. Set RUTRACKER_USER/RUTRACKER_PASS or ~/.config/surgemusic/credentials (user line 1, pass line 2).")</ID>
+    <ID>MaxLineLength:Main.kt$System.err.println("No imported session. Put the raw Cookie header from a logged-in browser into ~/.config/surgemusic/cookies")</ID>
+    <ID>MaxLineLength:Main.kt$if (e is TrackerError) "${e.kind.name}: ${e.message}" + (e.selector?.let { " (selector=$it)" } ?: "") else e.message ?: e.toString()</ID>
+    <ID>MaxLineLength:Main.kt$is EngineEvent.Failed -&gt; { println("\ndownload FAILED: ${ev.message}"); done.complete(false) }</ID>
+    <ID>MaxLineLength:Main.kt$println(" ${r.forumName} · ${SizeParser.formatBytes(r.sizeBytes)} · \u2191${r.seeds} \u2193${r.leechs} · ${r.dateText}")</ID>
+    <ID>MaxLineLength:Main.kt$println("\ndownload FAILED: timed out after $timeoutMinutes minutes (pass --timeout-minutes N to allow longer)")</ID>
+    <ID>MaxLineLength:Main.kt$val torrentBytes = client.torrentFile(topicId).getOrElse { e -&gt; println("torrent fetch FAILED: ${describe(e)}"); exitProcess(1) }</ID>
+    <ID>ReturnCount:Credentials.kt$fun loadCredentials(baseDir: Path = defaultBaseDir()): Credentials?</ID>
+    <ID>ReturnCount:Credentials.kt$fun loadSessionConfig(baseDir: Path = defaultBaseDir()): SessionConfig?</ID>
+    <ID>ReturnCount:Main.kt$internal fun parseDownloadArgs(args: List&lt;String&gt;): DownloadParse</ID>
+    <ID>TooManyFunctions:Main.kt$com.surgemusic.cli.Main.kt</ID>
+  </CurrentIssues>
+</SmellBaseline>

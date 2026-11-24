@@ -1,0 +1,11 @@
+<?xml version="1.0" ?>
+<SmellBaseline>
+  <ManuallySuppressedIssues/>
+  <CurrentIssues>
+    <ID>MagicNumber:MainActivity.kt$MainActivity$33</ID>
+    <ID>MaxLineLength:MainActivity.kt$MainActivity.&lt;no name provided&gt;$DownloadRequest(id = "t-debug", topicId = 0, title = title, forumName = "diag", sizeBytes = size)</ID>
+    <ID>MaxLineLength:MainActivity.kt$MainActivity.&lt;no name provided&gt;$Log.d(TAG, "DEBUG_ENQUEUE: enqueueing '$title' (${bytes.size} torrent bytes, size=$size) → $staging")</ID>
+    <ID>ReturnCount:MainActivity.kt$MainActivity.&lt;no name provided&gt;$override fun onReceive(context: Context, intent: Intent)</ID>
+    <ID>TooGenericExceptionCaught:MainActivity.kt$MainActivity.&lt;no name provided&gt;$e: Exception</ID>
+  </CurrentIssues>
+</SmellBaseline>

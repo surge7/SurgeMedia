@@ -22,6 +22,9 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
     // Retry flaky JVM tests (EngineSmokeTest drives the real jlibtorrent native).
     alias(libs.plugins.test.retry)
+    // Static analysis with a committed baseline (quality pass E2): existing findings are
+    // absorbed by the baseline, new ones fail CI.
+    alias(libs.plugins.detekt)
 }
 
 kotlin {
@@ -112,4 +115,19 @@ android {
             resources.srcDir("src/jvmSharedTest/resources")
         }
     }
+}
+
+// Static analysis (quality pass E2): detekt's bundled default rules as-is; existing findings
+// live in the committed baseline, new ones fail CI. Sources are listed explicitly — detekt's
+// src/main default does not exist in a KMP module, and the AGP-variant detekt tasks would
+// only see the androidMain slice anyway.
+detekt {
+    buildUponDefaultConfig = true
+    config.setFrom(rootProject.layout.projectDirectory.file("config/detekt/detekt.yml"))
+    baseline = file("$projectDir/config/detekt/baseline.xml")
+    source.setFrom(
+        "src/commonMain/kotlin",
+        "src/jvmShared/kotlin",
+        "src/androidMain/kotlin",
+    )
 }

@@ -1,0 +1,68 @@
+<?xml version="1.0" ?>
+<SmellBaseline>
+  <ManuallySuppressedIssues/>
+  <CurrentIssues>
+    <ID>CyclomaticComplexMethod:DownloadManager.kt$DownloadManager$fun addFiles(id: String, newFileIndices: Set&lt;Int&gt;): Boolean</ID>
+    <ID>CyclomaticComplexMethod:DownloadManager.kt$DownloadManager$private fun onEngineEvent(event: EngineEvent)</ID>
+    <ID>CyclomaticComplexMethod:JLibTorrentEngine.kt$JLibTorrentEngine$fun start( id: String, torrentBytes: ByteArray, targetDir: String, wantedFiles: Set&lt;Int&gt;, extraPeers: List&lt;Pair&lt;String, Int&gt;&gt;, )</ID>
+    <ID>CyclomaticComplexMethod:MediaInfo.kt$MediaInfo.Companion$fun fromTitle(title: String, forumName: String = ""): MediaInfo</ID>
+    <ID>CyclomaticComplexMethod:SearchPageParser.kt$SearchPageParser$fun parse(html: String, start: Int): SearchResultPage</ID>
+    <ID>CyclomaticComplexMethod:TrackerAnnouncer.kt$TrackerAnnouncer.Companion$internal fun parsePeers(body: ByteArray): List&lt;Pair&lt;String, Int&gt;&gt;</ID>
+    <ID>ImplicitDefaultLocale:SizeParser.kt$SizeParser$String.format("%.2f", value)</ID>
+    <ID>LongMethod:DownloadManager.kt$DownloadManager$private fun onEngineEvent(event: EngineEvent)</ID>
+    <ID>LongMethod:JLibTorrentEngine.kt$JLibTorrentEngine$fun start( id: String, torrentBytes: ByteArray, targetDir: String, wantedFiles: Set&lt;Int&gt;, extraPeers: List&lt;Pair&lt;String, Int&gt;&gt;, )</ID>
+    <ID>LongMethod:MediaInfo.kt$MediaInfo.Companion$fun fromTitle(title: String, forumName: String = ""): MediaInfo</ID>
+    <ID>LoopWithTooManyJumpStatements:TrackerAnnouncer.kt$TrackerAnnouncer.Companion$while</ID>
+    <ID>MagicNumber:JLibTorrentEngine.kt$JLibTorrentEngine$15_000</ID>
+    <ID>MagicNumber:JLibTorrentEngine.kt$JLibTorrentEngine$1_000</ID>
+    <ID>MagicNumber:JLibTorrentEngine.kt$JLibTorrentEngine$200</ID>
+    <ID>MagicNumber:MediaInfo.kt$MediaInfo$3</ID>
+    <ID>MagicNumber:MediaInfo.kt$MediaInfo$4</ID>
+    <ID>MagicNumber:MediaInfo.kt$MediaInfo.Companion$3</ID>
+    <ID>MagicNumber:MediaInfo.kt$MediaInfo.Companion$6</ID>
+    <ID>MagicNumber:RutrackerClient.kt$RutrackerClient$10_000</ID>
+    <ID>MagicNumber:RutrackerClient.kt$RutrackerClient$1_500L</ID>
+    <ID>MagicNumber:RutrackerClient.kt$RutrackerClient$20_000</ID>
+    <ID>MagicNumber:RutrackerClient.kt$RutrackerClient$30_000</ID>
+    <ID>MagicNumber:RutrackerClient.kt$RutrackerClient$750L</ID>
+    <ID>MagicNumber:SizeParser.kt$SizeParser$100</ID>
+    <ID>MagicNumber:SizeParser.kt$SizeParser$1024</ID>
+    <ID>MagicNumber:SizeParser.kt$SizeParser$1024L</ID>
+    <ID>MagicNumber:TrackerAnnouncer.kt$TrackerAnnouncer.Companion$0xFF</ID>
+    <ID>MagicNumber:TrackerAnnouncer.kt$TrackerAnnouncer.Companion$12</ID>
+    <ID>MagicNumber:TrackerAnnouncer.kt$TrackerAnnouncer.Companion$16</ID>
+    <ID>MagicNumber:TrackerAnnouncer.kt$TrackerAnnouncer.Companion$17</ID>
+    <ID>MagicNumber:TrackerAnnouncer.kt$TrackerAnnouncer.Companion$18</ID>
+    <ID>MagicNumber:TrackerAnnouncer.kt$TrackerAnnouncer.Companion$200</ID>
+    <ID>MagicNumber:TrackerAnnouncer.kt$TrackerAnnouncer.Companion$26</ID>
+    <ID>MagicNumber:TrackerAnnouncer.kt$TrackerAnnouncer.Companion$3</ID>
+    <ID>MagicNumber:TrackerAnnouncer.kt$TrackerAnnouncer.Companion$4</ID>
+    <ID>MagicNumber:TrackerAnnouncer.kt$TrackerAnnouncer.Companion$5</ID>
+    <ID>MagicNumber:TrackerAnnouncer.kt$TrackerAnnouncer.Companion$6</ID>
+    <ID>MagicNumber:TrackerAnnouncer.kt$TrackerAnnouncer.Companion$65535</ID>
+    <ID>MagicNumber:TrackerAnnouncer.kt$TrackerAnnouncer.Companion$8</ID>
+    <ID>MatchingDeclarationName:TorrentFileTree.kt$TorrentNode</ID>
+    <ID>MaxLineLength:RutrackerClient.kt$RutrackerClient$"Cloudflare-challenged; session cookies missing or expired — re-import from a logged-in browser"</ID>
+    <ID>MaxLineLength:RutrackerClient.kt$RutrackerClient$@JvmName("importSessionWithOptionalUserAgent")</ID>
+    <ID>MaxLineLength:RutrackerClient.kt$RutrackerClient$else -&gt; throw TrackerError(parseLoginError(body) ?: "login failed (no session cookie)", TrackerErrorKind.AUTH)</ID>
+    <ID>MaxLineLength:RutrackerClient.kt$RutrackerClient.Companion$const val USER_AGENT = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36"</ID>
+    <ID>MaxLineLength:SearchPageParser.kt$SearchPageParser$?:</ID>
+    <ID>MaxLineLength:SearchPageParser.kt$SearchPageParser$val forumId = forumLink?.attr("href")?.let { Regex("f=(\\d+)").find(it)?.groupValues?.get(1)?.toLongOrNull() } ?: 0L</ID>
+    <ID>MaxLineLength:TorrentEngine.kt$EngineEvent$Progress : EngineEvent</ID>
+    <ID>NestedBlockDepth:DownloadManager.kt$DownloadManager$private fun runPump()</ID>
+    <ID>ReturnCount:DownloadManager.kt$DownloadManager$fun addFiles(id: String, newFileIndices: Set&lt;Int&gt;): Boolean</ID>
+    <ID>ReturnCount:DownloadManager.kt$DownloadManager$private fun runPump()</ID>
+    <ID>ReturnCount:JLibTorrentEngine.kt$JLibTorrentEngine$private suspend fun sampleStatus(id: String)</ID>
+    <ID>ReturnCount:SizeParser.kt$SizeParser$fun parseBytes(text: String): Long</ID>
+    <ID>ReturnCount:TrackerAnnouncer.kt$TrackerAnnouncer.Companion$internal fun parsePeers(body: ByteArray): List&lt;Pair&lt;String, Int&gt;&gt;</ID>
+    <ID>ReturnCount:TrackerAnnouncer.kt$TrackerAnnouncer.Companion$private fun findStringAfter(body: ByteArray, key: String): ByteArray?</ID>
+    <ID>SwallowedException:DownloadManager.kt$DownloadManager$t: Throwable</ID>
+    <ID>ThrowsCount:SearchPageParser.kt$SearchPageParser$fun parse(html: String, start: Int): SearchResultPage</ID>
+    <ID>TooGenericExceptionCaught:DownloadManager.kt$DownloadManager$t: Throwable</ID>
+    <ID>TooGenericExceptionCaught:JLibTorrentEngine.kt$JLibTorrentEngine$t: Throwable</ID>
+    <ID>TooGenericExceptionCaught:RutrackerClient.kt$e: Throwable</ID>
+    <ID>TooManyFunctions:DownloadManager.kt$DownloadManager</ID>
+    <ID>TooManyFunctions:JLibTorrentEngine.kt$JLibTorrentEngine : TorrentEngine</ID>
+    <ID>TooManyFunctions:RutrackerClient.kt$RutrackerClient : TrackerClient</ID>
+  </CurrentIssues>
+</SmellBaseline>

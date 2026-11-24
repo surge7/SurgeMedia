@@ -10,6 +10,9 @@ plugins {
     // MainActivity hosts setContent (composable lambdas in this module's sources) —
     // the Compose compiler plugin must run here too, not only in :composeApp.
     alias(libs.plugins.kotlin.plugin.compose)
+    // Static analysis with a committed baseline (quality pass E2): existing findings are
+    // absorbed by the baseline, new ones fail CI.
+    alias(libs.plugins.detekt)
 }
 
 // Env-driven release signing: when all four SURGEMUSIC_* vars are present (store
@@ -117,4 +120,15 @@ dependencies {
     // The DEBUG_ENQUEUE diagnostic in MainActivity builds a DownloadRequest (:core is
     // likewise an implementation dep of :composeApp — declare it for direct use).
     implementation(project(":core"))
+}
+
+// Static analysis (quality pass E2): detekt's bundled default rules as-is; existing findings
+// live in the committed baseline, new ones fail CI. The src/main default would work here,
+// but listing it keeps the four modules' detekt blocks uniform (and AGP-variant detekt
+// tasks split per build type, so the plain task stays the CI entry point).
+detekt {
+    buildUponDefaultConfig = true
+    config.setFrom(rootProject.layout.projectDirectory.file("config/detekt/detekt.yml"))
+    baseline = file("$projectDir/config/detekt/baseline.xml")
+    source.setFrom("src/main/kotlin")
 }
