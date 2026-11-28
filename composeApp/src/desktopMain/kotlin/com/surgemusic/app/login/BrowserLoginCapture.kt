@@ -81,8 +81,10 @@ object BrowserLoginCapture {
     /**
      * Window after a probe navigate past which the page still sitting on the login URL
      * means the navigation was silently swallowed — re-send, up to [maxProbeNavigates].
+     * Nanos constant (like [gracefulCloseTimeoutNanos]): a Duration val would trip
+     * detekt's MagicNumber on the `10`.
      */
-    private val probeRetryAfter: Duration = Duration.ofSeconds(10)
+    private const val probeRetryAfterNanos = 10_000_000_000L
 
     /** Probe navigate cap; past it the clearance phase degrades to the plain harvest instead of looping forever. */
     private const val maxProbeNavigates = 3
@@ -278,9 +280,10 @@ object BrowserLoginCapture {
                         // we are waiting out. ~10 s per attempt, at most three, then
                         // give up probing: a refused send (dead socket) or a swallowed
                         // navigation degrades to the old harvest, validation decides.
-                        if (target != null && !target.url.contains(probePage) &&
-                            (lastNavigateAt == 0L || now - lastNavigateAt >= probeRetryAfter.toNanos())
-                        ) {
+                        val pageNeverLeftLogin = target != null && !target.url.contains(probePage)
+                        val navigateRetryDue = lastNavigateAt == 0L ||
+                            now - lastNavigateAt >= probeRetryAfterNanos
+                        if (pageNeverLeftLogin && navigateRetryDue) {
                             if (navigateAttempts >= maxProbeNavigates || !cookieSocket.navigate(probeUrl)) {
                                 onStatus("captured")
                                 return@withContext Result.Success(CapturedSession(header, userAgent))
@@ -615,19 +618,21 @@ object BrowserLoginCapture {
             val id = nextRequestId++
             val done = CompletableFuture<Boolean>()
             navigateWaiters[id] = done
-            if (!attached.send("""{"id":$id,"method":"Page.navigate","params":{"url":"$url"}}""")) {
-                // Send refused — the socket died silently; report it, next fetch reconnects.
-                navigateWaiters.remove(id)
-                attached.cancel()
-                socket = null
-                return false
-            }
-            return try {
-                done.get(5, TimeUnit.SECONDS)
+            // Send refused = the socket died silently: report it, next fetch reconnects.
+            val sent = attached.send("""{"id":$id,"method":"Page.navigate","params":{"url":"$url"}}""")
+            val acknowledged = try {
+                if (sent) done.get(5, TimeUnit.SECONDS) else false
             } catch (e: Exception) {
-                navigateWaiters.remove(id)
                 false
             }
+            if (!acknowledged) {
+                navigateWaiters.remove(id)
+                if (!sent) {
+                    attached.cancel()
+                    socket = null
+                }
+            }
+            return acknowledged
         }
 
         /** The command id of a CDP reply, or null when the message carries none (events). */
