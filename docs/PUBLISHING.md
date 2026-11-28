@@ -2,7 +2,7 @@
 
 Everything in this repo is already release-shaped: version sync (one `appVersion` in
 `gradle.properties` feeds `Version.APP`, `versionName` and the desktop `packageVersion` —
-0.5.0), env-driven release signing, CI building and testing the Android
+1.0.0), env-driven release signing, CI building and testing the Android
 app, MIT `LICENSE`, and a bilingual privacy policy at [`docs/PRIVACY.md`](PRIVACY.md).
 This document is the step-by-step plan for the three publishing targets plus the
 per-release checklist.
@@ -56,8 +56,8 @@ APK path: `app-android/build/outputs/apk/release/app-android-release.apk`
    installers on every push and uploads them as the `SurgeMedia-windows-x64` artifact —
    download it (`gh run download -n SurgeMedia-windows-x64`) and attach both files to the
    release alongside the APK:
-   `SurgeMedia-0.5.0.msi` (per-user installer, Start-menu shortcuts) and
-   `SurgeMedia-0.5.0.exe` (installer variant, same payload). Attach their SHA-256s too
+   `SurgeMedia-1.0.0.msi` (per-user installer, Start-menu shortcuts) and
+   `SurgeMedia-1.0.0.exe` (installer variant, same payload). Attach their SHA-256s too
    (`shasum -a 256 …`). The installers are unsigned — SmartScreen will show
    "Windows protected your PC" → *More info* → *Run anyway* until a code-signing
    certificate is added (optional later; Authenticode signing hooks into the same job).

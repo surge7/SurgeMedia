@@ -7,7 +7,7 @@ video → `Movies/` on macOS, `Videos/` on Windows/Linux). Dark and light themes
 Русский in Settings ▸ Appearance).
 Android app + macOS & Windows 11 desktop from one Kotlin Multiplatform codebase.
 
-**Status:** 0.5.0 — Android app live-verified against rutracker.org; production
+**Status:** 1.0.0 — Android app live-verified against rutracker.org; production
 releases via GitHub / GitVerse / RuStore (see [`docs/PUBLISHING.md`](docs/PUBLISHING.md)).
 
 ## Legal

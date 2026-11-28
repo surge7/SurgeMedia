@@ -6,4 +6,4 @@ package com.surgemusic.core
  * `packageVersion` in :composeApp); this literal is kept in lock with it — enforced by
  * VersionLockTest in jvmTest. Bump the property, never this literal.
  */
-object Version { const val APP = "0.5.0" }
+object Version { const val APP = "1.0.0" }
