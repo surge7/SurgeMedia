@@ -103,13 +103,41 @@ class SearchPageParserTest {
     }
 
     @Test fun emptyTableWithoutNoResultsMarkerThrowsParse() {
-        // #tor-tbl rendered but zero rows parsed and no "Ничего не найдено" marker — the
-        // row selectors matched nothing (markup changed); must not pass as "no results".
+        // #tor-tbl rendered but zero rows parsed and no "не найдено" marker (covers both the
+        // current "Не найдено" and the legacy "Ничего не найдено" phrasings) — the row
+        // selectors matched nothing (markup changed); must not pass as "no results".
         val html = """
             <html><body><table id="tor-tbl"><thead><tr><th>Тема</th></tr></thead><tbody></tbody></table></body></html>
         """.trimIndent()
         val err = assertFailsWith<TrackerError> { SearchPageParser.parse(html, start = 0) }
         assertEquals(TrackerErrorKind.PARSE, err.kind)
         assertTrue(err.selector!!.contains("#tor-tbl"))
+    }
+
+    @Test fun currentEmptyMarkerNeNaydenoYieldsEmptyPage() {
+        // rutracker's zero-result page (verified live 2026-11-28 on a valid start multiple):
+        // #tor-tbl keeps its headers and the tbody holds a single "Не найдено" colspan row —
+        // a valid empty page, not the "0 rows parsed" markup error the old marker missed.
+        val html = """
+            <html><body><table id="tor-tbl"><thead><tr><th>Тема</th></tr></thead>
+            <tbody><tr><td colspan="10"> Не найдено</td></tr></tbody></table></body></html>
+        """.trimIndent()
+        val page = SearchPageParser.parse(html, start = 50)
+        assertEquals(0, page.rows.size)
+        assertEquals(50, page.start)
+    }
+
+    @Test fun badRequestStartPageThrowsDistinctParseError() {
+        // rutracker rejects a `start` offset that isn't a multiple of its page size (50) with
+        // a 40-byte "Ошибочный запрос: недопустимый start" body (verified 2026-11-28:
+        // start=2/25 rejected, start=50/100 OK) — name that cause, not "table not found".
+        val err = assertFailsWith<TrackerError> {
+            SearchPageParser.parse("Ошибочный запрос: недопустимый start [2]", start = 2)
+        }
+        assertEquals(TrackerErrorKind.PARSE, err.kind)
+        assertEquals(
+            "tracker rejected the search offset — start must be a multiple of the page size (50)",
+            err.message,
+        )
     }
 }

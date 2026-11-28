@@ -55,6 +55,15 @@ enum class SearchSort { RELEVANCE, SEEDS, SIZE, DATE, TITLE }
 /** Audio-quality filter arm; only meaningful when the format filter is [MediaKind.AUDIO]. */
 enum class AudioQuality { LOSSLESS, LOSSY }
 
+/**
+ * rutracker's tracker.php serves 50 topics per page and rejects any other `start` step with
+ * an error page instead of results — verified 2026-11-28 against rutracker.org:
+ * start=2/25 → "Ошибочный запрос: недопустимый start" (40-byte error body), start=50/100 →
+ * OK. Pagination must step the offset by this size and treat a page with fewer rows than
+ * this as the last one (a further request would overshoot into the error page).
+ */
+private const val RUTRACKER_PAGE_SIZE = 50
+
 /** 3-letter month abbreviations (Russian first, Latin aliases) → month number; matched lowercased. */
 private val MONTHS: Map<String, Int> = buildMap {
     listOf("Янв", "Фев", "Мар", "Апр", "Май", "Июн", "Июл", "Авг", "Сен", "Окт", "Ноя", "Дек")
@@ -111,8 +120,10 @@ data class ClassifiedRow(
  * so tests run against a fake (plan Task 6 Step 1); production wires
  * `RutrackerClient.search`. Plain class with `StateFlow`s, no lifecycle-viewmodel dependency.
  *
- * Pagination: rutracker's `start=` offset grows by the returned row count; a page that
- * comes back empty means there is nothing more (`Ready(hasMore = rows.isNotEmpty())`).
+ * Pagination: rutracker's `start=` offset grows by the fixed page size
+ * ([RUTRACKER_PAGE_SIZE] = 50 — rutracker rejects any other step with a
+ * "Ошибочный запрос: недопустимый start" error page); a page with fewer than 50 rows is
+ * the last page (no further request, no overshoot), an empty page confirms nothing more.
  * Loading more pages never leaves [SearchUiState.Ready] — [loadMoreState] carries the
  * inline footer progress/failure instead (B1). `retry()` re-runs the last attempted
  * operation (first search or load-more).
@@ -260,8 +271,13 @@ class SearchViewModel(
             searchFn(q, 0).fold(
                 onSuccess = { page ->
                     _classifiedRows.value = classify(page.rows)
-                    nextStart = page.start + page.rows.size
-                    _uiState.value = SearchUiState.Ready(hasMore = page.rows.isNotEmpty())
+                    // Step by rutracker's fixed page size: a step by the returned row count
+                    // (start=2 after a 2-row page) is rejected with
+                    // "Ошибочный запрос: недопустимый start" (verified 2026-11-28).
+                    nextStart = page.start + RUTRACKER_PAGE_SIZE
+                    // A partial page (<50 rows) is the last one — no further request, no
+                    // overshoot error page; an empty page is also <50 → no more.
+                    _uiState.value = SearchUiState.Ready(hasMore = page.rows.size >= RUTRACKER_PAGE_SIZE)
                 },
                 onFailure = { e -> _uiState.value = e.toErrorState() },
             )
@@ -303,8 +319,10 @@ class SearchViewModel(
                     val known = _classifiedRows.value.mapTo(mutableSetOf()) { it.row.topicId }
                     val fresh = page.rows.filter { it.topicId !in known }
                     _classifiedRows.value = _classifiedRows.value + classify(fresh)
-                    nextStart = page.start + page.rows.size
-                    _uiState.value = SearchUiState.Ready(hasMore = page.rows.isNotEmpty())
+                    // Same fixed-step contract as startSearch: a non-multiple-of-50 offset
+                    // gets rutracker's "Ошибочный запрос: недопустимый start" error page.
+                    nextStart = page.start + RUTRACKER_PAGE_SIZE
+                    _uiState.value = SearchUiState.Ready(hasMore = page.rows.size >= RUTRACKER_PAGE_SIZE)
                     _loadMoreState.value = LoadMoreState()
                 },
                 onFailure = { e ->

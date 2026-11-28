@@ -50,11 +50,15 @@ class SearchViewModelTest {
         dateText = "today",
     )
 
+    /** `count` consecutive rows from `fromId` — fills a rutracker page-size (50) page. */
+    private fun rows(count: Int, fromId: Long = 1L) = (fromId until fromId + count).map { row(it) }
+
     @Test
     fun searchLoadsFirstPageIntoResultsAndSetsReady() {
         val page1 = SearchResultPage(rows = listOf(row(1), row(2)), start = 0)
+        var calls = 0
         val vm = SearchViewModel(
-            searchFn = { _, _ -> Result.success(page1) },
+            searchFn = { _, _ -> calls++; Result.success(page1) },
             classifyDispatcher = Dispatchers.Unconfined,
             mainDispatcher = mainDispatcher,
         )
@@ -64,33 +68,78 @@ class SearchViewModelTest {
 
         assertEquals(listOf(row(1), row(2)), vm.results.value)
         val state = assertIs<SearchUiState.Ready>(vm.uiState.value)
-        assertTrue(state.hasMore, "a non-empty page means more pages may exist")
+        assertFalse(
+            state.hasMore,
+            "a 2-row page is partial (<50) — rutracker rejects the overshoot offset, so it is the last page",
+        )
+
+        vm.loadMore()
+        assertEquals(
+            1,
+            calls,
+            "no further request after a partial page: start=2 gets a " +
+                "\"Ошибочный запрос: недопустимый start\" error page (verified 2026-11-28)",
+        )
     }
 
     @Test
-    fun loadMoreAppendsNextPageAndEmptyPageStopsPagination() {
-        val pages = mapOf(
-            0 to SearchResultPage(rows = listOf(row(1), row(2)), start = 0),
-            2 to SearchResultPage(rows = listOf(row(3)), start = 2),
-            3 to SearchResultPage(rows = emptyList(), start = 3),
-        )
+    fun fullFirstPageHasMoreAndLoadMoreStepsTheOffsetByThePageSize() {
+        val requested = mutableListOf<Int>()
         val vm = SearchViewModel(
-            searchFn = { _, start -> Result.success(pages.getValue(start)) },
+            searchFn = { _, start ->
+                requested += start
+                Result.success(SearchResultPage(rows = rows(50, fromId = start + 1L), start = start))
+            },
             classifyDispatcher = Dispatchers.Unconfined,
             mainDispatcher = mainDispatcher,
         )
 
         vm.onQueryChange("pink floyd")
         vm.search()
+        val state = assertIs<SearchUiState.Ready>(vm.uiState.value)
+        assertTrue(state.hasMore, "a full 50-row page admits a successor")
+
+        vm.loadMore()
         vm.loadMore()
 
-        assertEquals(listOf(row(1), row(2), row(3)), vm.results.value)
-        assertIs<SearchUiState.Ready>(vm.uiState.value) // still Ready with hasMore=true
+        assertEquals(
+            listOf(0, 50, 100),
+            requested,
+            "each full page advances the offset by rutracker's fixed page size (50), not the row count",
+        )
+        assertIs<SearchUiState.Ready>(vm.uiState.value)
+        assertTrue((vm.uiState.value as SearchUiState.Ready).hasMore, "full pages keep hasMore true")
+    }
+
+    @Test
+    fun loadMoreAppendsNextPageAndPartialPageStopsPagination() {
+        val pages = mapOf(
+            0 to SearchResultPage(rows = rows(50), start = 0),
+            50 to SearchResultPage(rows = listOf(row(51), row(52)), start = 50),
+        )
+        val requested = mutableListOf<Int>()
+        val vm = SearchViewModel(
+            searchFn = { _, start ->
+                requested += start
+                Result.success(pages.getValue(start))
+            },
+            classifyDispatcher = Dispatchers.Unconfined,
+            mainDispatcher = mainDispatcher,
+        )
+
+        vm.onQueryChange("pink floyd")
+        vm.search()
+        assertIs<SearchUiState.Ready>(vm.uiState.value) // full page: still Ready with hasMore=true
+
+        vm.loadMore()
+
+        assertEquals(rows(50) + listOf(row(51), row(52)), vm.results.value)
+        assertEquals(listOf(0, 50), requested, "the offset advances by the page size (50), not the 50 returned rows")
 
         vm.loadMore()
         val state = assertIs<SearchUiState.Ready>(vm.uiState.value)
-        assertFalse(state.hasMore, "an empty page means no more results")
-        assertEquals(3, vm.results.value.size)
+        assertFalse(state.hasMore, "a page with fewer than 50 rows is the last page — no overshoot request")
+        assertEquals(2, requested.size)
     }
 
     @Test
@@ -145,10 +194,10 @@ class SearchViewModelTest {
         val gate = CompletableDeferred<Unit>()
         val vm = SearchViewModel(
             searchFn = { _, start ->
-                if (start == 0) Result.success(SearchResultPage(rows = listOf(row(1)), start = 0))
+                if (start == 0) Result.success(SearchResultPage(rows = rows(50), start = 0))
                 else {
                     gate.await() // hold the load-more in flight until the test releases it
-                    Result.success(SearchResultPage(rows = listOf(row(2)), start = start))
+                    Result.success(SearchResultPage(rows = listOf(row(51)), start = start))
                 }
             },
             classifyDispatcher = Dispatchers.Unconfined,
@@ -166,7 +215,7 @@ class SearchViewModelTest {
         gate.complete(Unit)
 
         assertIs<SearchUiState.Ready>(vm.uiState.value)
-        assertEquals(listOf(row(1), row(2)), vm.results.value)
+        assertEquals(rows(50) + listOf(row(51)), vm.results.value)
         assertFalse(vm.loadMoreState.value.inFlight)
         assertNull(vm.loadMoreState.value.error)
     }
@@ -174,12 +223,12 @@ class SearchViewModelTest {
     @Test
     fun failedLoadMoreKeepsResultsAndRetriesSamePageStart() {
         var calls = 0
-        val goodPage = SearchResultPage(rows = listOf(row(1)), start = 0)
+        val goodPage = SearchResultPage(rows = rows(50), start = 0)
         val vm = SearchViewModel(
             searchFn = { _, start ->
                 calls++
                 if (calls == 2) Result.failure(TrackerError("timeout", TrackerErrorKind.NETWORK))
-                else Result.success(if (start == 0) goodPage else SearchResultPage(rows = listOf(row(2)), start = start))
+                else Result.success(if (start == 0) goodPage else SearchResultPage(rows = listOf(row(51)), start = start))
             },
             classifyDispatcher = Dispatchers.Unconfined,
             mainDispatcher = mainDispatcher,
@@ -193,7 +242,7 @@ class SearchViewModelTest {
         // Ready and the failure lands in the inline footer state instead.
         val state = assertIs<SearchUiState.Ready>(vm.uiState.value)
         assertTrue(state.hasMore)
-        assertEquals(listOf(row(1)), vm.results.value)
+        assertEquals(rows(50), vm.results.value)
         val error = assertNotNull(vm.loadMoreState.value.error)
         assertEquals("timeout", error.message)
         assertFalse(error.needsLogin)
@@ -202,7 +251,7 @@ class SearchViewModelTest {
 
         assertNull(vm.loadMoreState.value.error, "a successful retry clears the inline footer error")
         assertFalse(vm.loadMoreState.value.inFlight)
-        assertEquals(listOf(row(1), row(2)), vm.results.value)
+        assertEquals(rows(50) + listOf(row(51)), vm.results.value)
     }
 
     @Test
@@ -211,7 +260,7 @@ class SearchViewModelTest {
         val vm = SearchViewModel(
             searchFn = { _, _ ->
                 calls++
-                if (calls == 1) Result.success(SearchResultPage(rows = listOf(row(1)), start = 0))
+                if (calls == 1) Result.success(SearchResultPage(rows = rows(50), start = 0))
                 else if (calls == 2) Result.failure(TrackerError("timeout", TrackerErrorKind.NETWORK))
                 else Result.success(SearchResultPage(rows = listOf(row(2)), start = 0))
             },
@@ -273,9 +322,15 @@ class SearchViewModelTest {
 
     @Test
     fun seedsSortPersistsAcrossLoadMore() {
+        // a full first page (50 rows) so hasMore stays true and loadMore actually fetches;
+        // fillers get seeds 0 so the two seeded rows pin the expected sort order
         val pages = mapOf(
-            0 to SearchResultPage(rows = listOf(row(1).copy(seeds = 3), row(2).copy(seeds = 10)), start = 0),
-            2 to SearchResultPage(rows = listOf(row(3).copy(seeds = 30)), start = 2),
+            0 to SearchResultPage(
+                rows = listOf(row(1).copy(seeds = 3), row(2).copy(seeds = 10)) +
+                    rows(48, fromId = 3).map { it.copy(seeds = 0) },
+                start = 0,
+            ),
+            50 to SearchResultPage(rows = listOf(row(51).copy(seeds = 30)), start = 50),
         )
         val vm = SearchViewModel(
             searchFn = { _, start -> Result.success(pages.getValue(start)) },
@@ -286,14 +341,14 @@ class SearchViewModelTest {
         vm.onQueryChange("pink floyd")
         vm.search()
         vm.setSort(SearchSort.SEEDS)
-        assertEquals(listOf(2L, 1L), vm.visibleResults.value.map { it.row.topicId })
+        assertEquals(listOf(2L, 1L) + (3L..50L).toList(), vm.visibleResults.value.map { it.row.topicId })
 
         vm.loadMore()
 
         assertIs<SearchUiState.Ready>(vm.uiState.value)
-        assertEquals(listOf(1L, 2L, 3L), vm.results.value.map { it.topicId }, "raw pages append in tracker order")
+        assertEquals((1L..51L).toList(), vm.results.value.map { it.topicId }, "raw pages append in tracker order")
         assertEquals(
-            listOf(3L, 2L, 1L),
+            listOf(51L, 2L, 1L) + (3L..50L).toList(),
             vm.visibleResults.value.map { it.row.topicId },
             "appended page is merged and re-sorted: its high-seed row comes first",
         )
@@ -388,8 +443,8 @@ class SearchViewModelTest {
     fun loadMoreUsesOriginalQueryAfterFieldEdit() {
         val requested = mutableListOf<Pair<String, Int>>()
         val pages = mapOf(
-            0 to SearchResultPage(rows = listOf(row(1)), start = 0),
-            1 to SearchResultPage(rows = listOf(row(2)), start = 1),
+            0 to SearchResultPage(rows = rows(50), start = 0),
+            50 to SearchResultPage(rows = listOf(row(51)), start = 50),
         )
         val vm = SearchViewModel(
             searchFn = { q, start ->
@@ -406,11 +461,11 @@ class SearchViewModelTest {
         vm.loadMore()
 
         assertEquals(
-            listOf("pink floyd" to 0, "pink floyd" to 1),
+            listOf("pink floyd" to 0, "pink floyd" to 50),
             requested,
             "load-more must paginate the query that was searched, not the edited field text",
         )
-        assertEquals(listOf(row(1), row(2)), vm.results.value)
+        assertEquals(rows(50) + listOf(row(51)), vm.results.value)
     }
 
     @Test
@@ -442,8 +497,8 @@ class SearchViewModelTest {
     @Test
     fun loadMoreSkipsRowsAlreadyLoaded() {
         val pages = mapOf(
-            0 to SearchResultPage(rows = listOf(row(1), row(2)), start = 0),
-            2 to SearchResultPage(rows = listOf(row(2), row(3)), start = 2), // row(2) duplicated server-side
+            0 to SearchResultPage(rows = rows(50), start = 0), // ids 1..50
+            50 to SearchResultPage(rows = listOf(row(2), row(51)), start = 50), // row(2) duplicated server-side
         )
         val vm = SearchViewModel(
             searchFn = { _, start -> Result.success(pages.getValue(start)) },
@@ -456,8 +511,8 @@ class SearchViewModelTest {
         vm.loadMore()
 
         assertEquals(
-            listOf(row(1), row(2), row(3)),
-            vm.results.value,
+            (1L..51L).toList(),
+            vm.results.value.map { it.topicId },
             "a row whose topicId is already loaded must not be appended (LazyColumn keys crash on dupes)",
         )
     }
@@ -484,7 +539,7 @@ class SearchViewModelTest {
         vm.search() // cancels the stale search and starts the fresh one
 
         val state = assertIs<SearchUiState.Ready>(vm.uiState.value)
-        assertTrue(state.hasMore)
+        assertFalse(state.hasMore, "a 1-row page is partial (<50) — the last page")
         assertEquals(
             listOf(7L),
             vm.results.value.map { it.topicId },
@@ -545,8 +600,8 @@ class SearchViewModelTest {
     @Test
     fun rowsAreClassifiedOncePerPageNotPerFilterOrSortChange() {
         val pages = mapOf(
-            0 to SearchResultPage(rows = listOf(row(1), row(2), row(3)), start = 0),
-            3 to SearchResultPage(rows = listOf(row(4)), start = 3),
+            0 to SearchResultPage(rows = rows(50), start = 0),
+            50 to SearchResultPage(rows = listOf(row(51)), start = 50),
         )
         val vm = SearchViewModel(
             searchFn = { _, start -> Result.success(pages.getValue(start)) },
@@ -556,7 +611,7 @@ class SearchViewModelTest {
 
         vm.onQueryChange("pink floyd")
         vm.search()
-        assertEquals(3, vm.rowsClassified, "each loaded row is classified exactly once at page arrival")
+        assertEquals(50, vm.rowsClassified, "each loaded row is classified exactly once at page arrival")
 
         vm.setSort(SearchSort.SEEDS)
         vm.setSort(SearchSort.TITLE)
@@ -564,13 +619,13 @@ class SearchViewModelTest {
         vm.setFilterAudioQuality(AudioQuality.LOSSLESS)
         vm.setFilterFormat(null)
         assertEquals(
-            3,
+            50,
             vm.rowsClassified,
             "filter and sort changes must reuse the page-arrival classification, not re-parse rows",
         )
 
         vm.loadMore()
-        assertEquals(4, vm.rowsClassified, "only the newly appended rows get classified")
+        assertEquals(51, vm.rowsClassified, "only the newly appended rows get classified")
     }
 
     // --- filter pipeline (format + audio quality) ---

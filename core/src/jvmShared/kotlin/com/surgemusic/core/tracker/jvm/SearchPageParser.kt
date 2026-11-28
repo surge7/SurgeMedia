@@ -23,6 +23,17 @@ object SearchPageParser {
         if (html.contains("id=\"frm-login\"") || html.contains("action=\"login.php\"")) {
             throw TrackerError("session expired (login form returned)", TrackerErrorKind.AUTH)
         }
+        // Bad-request page: rutracker answers a `start` offset that isn't a multiple of its
+        // page size (50) with a 40-byte "Ошибочный запрос: недопустимый start" body instead
+        // of the results table (verified 2026-11-28: start=2/25 rejected, start=50/100 OK) —
+        // name that cause instead of the generic "table not found" so regressions are
+        // self-explanatory.
+        if (html.contains("Ошибочный запрос")) {
+            throw TrackerError(
+                "tracker rejected the search offset — start must be a multiple of the page size (50)",
+                TrackerErrorKind.PARSE,
+            )
+        }
         val doc = Jsoup.parse(html)
         val table = doc.selectFirst("#tor-tbl")
             ?: throw TrackerError("search table not found — site layout changed?", TrackerErrorKind.PARSE, selector = "#tor-tbl")
@@ -58,13 +69,15 @@ object SearchPageParser {
             )
         }
         // Silent-empty guard: rutracker keeps #tor-tbl (headers only, zero data rows)
-        // on legitimately empty searches and marks them with "Ничего не найдено" — so an
-        // empty row set WITH that marker is a valid empty page. Zero rows WITHOUT the
-        // marker means the table rendered but our row selectors matched nothing: the
-        // markup changed and pretending "no results" would silently hide a real listing.
-        if (rows.isEmpty() && !html.contains("Ничего не найдено", ignoreCase = true)) {
+        // on legitimately empty searches — the empty-state marker is a single
+        // `<td colspan="10"> Не найдено</td>` row (verified live 2026-11-28; the old
+        // phrasing "Ничего не найдено" is covered by the same substring), so an empty
+        // row set WITH the marker is a valid empty page. Zero rows WITHOUT the marker
+        // means the table rendered but our row selectors matched nothing: the markup
+        // changed and pretending "no results" would silently hide a real listing.
+        if (rows.isEmpty() && !html.contains("не найдено", ignoreCase = true)) {
             throw TrackerError(
-                "search table present but 0 rows parsed (and no \"Ничего не найдено\" marker) — markup changed?",
+                "search table present but 0 rows parsed (and no \"не найдено\" marker) — markup changed?",
                 TrackerErrorKind.PARSE,
                 selector = "#tor-tbl tr",
             )
