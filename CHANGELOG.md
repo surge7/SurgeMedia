@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- **Browser sign-in survives Cloudflare's tighter tracker guard**: the login flow
+  harvested cookies while the browser sat on the login page — where Cloudflare runs no
+  challenge — so the profile's stale `cf_clearance` went into the session and the app's
+  first search failed with "Cloudflare-challenged; session cookies missing or expired"
+  even though the browser login itself succeeded. The capture now steers the login
+  browser through the tracker's search endpoint (the one Cloudflare actually guards) so
+  the challenge is solved there and the clearance is fresh at harvest; localized
+  challenge pages ("Один момент…") are recognized as challenges. Verified 2026-11-28
+  against the live site.
+- **Search no longer errors after a short result page**: rutracker serves 50 topics per
+  page and rejects any other page offset ("Ошибочный запрос: недопустимый start"), so
+  after any page with fewer than 50 results the load-more request was rejected and a
+  parse error appeared under valid results (desktop and Android). Pagination now steps
+  by the page size, a partial page ends the list, and the site's current "Не найдено"
+  empty marker is recognized — a no-match search threw a parse error instead of showing
+  an empty page. Verified 2026-11-28 against the live site.
 - **A corrupt queue file no longer wipes partial downloads**: a truncated or otherwise
   unreadable `queue.json` (crash, full disk, version change) used to load as an empty
   queue and then sweep every staging directory as "orphaned" — deleting gigabytes of
