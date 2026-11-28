@@ -41,6 +41,15 @@ import kotlin.test.assertTrue
  *   unit-test the verified-port discovery loop without a browser, against a fake
  *   DevTools server: a stale candidate is ignored (not fatal), Chrome's late rewrite
  *   of the port file is picked up and verified.
+ * - `clearanceProbeUrlTargetsTrackerSearch` pins the probe endpoint the clearance
+ *   phase navigates to: `<base>/forum/tracker.php?nm=surgemusic` — the
+ *   challenge-protected search endpoint the app itself calls. Query strings and
+ *   variant last segments of the login URL must not leak into it; scheme, host and
+ *   subdirectory ride along (mirrors/tests stay on 127.0.0.1 that way).
+ * - `pageTargetKeepsTargetUrlForProbeChecks` pins `/json/list` parsing: the target's
+ *   URL rides into `PageTarget` (devtools:// entries filtered, url-less targets fall
+ *   back to "") because the clearance phase gates the cookie harvest on it — a stale
+ *   or missing URL must never read as "challenge cleared".
  */
 class BrowserLoginCaptureTest {
 
@@ -100,11 +109,100 @@ class BrowserLoginCaptureTest {
         assertTrue(isChallengeTitle("Attention Required"))
         assertTrue(isChallengeTitle("Проверка браузера"))
         assertTrue(isChallengeTitle("Проверка браузера перед доступом к сайту"))
+        // Cloudflare's ru-locale managed-challenge title — measured on the user's
+        // ru-locale Windows browser; without this prefix the challenge-loop hint and
+        // the clearance phase never fire for ru users.
+        assertTrue(isChallengeTitle("Один момент…"))
+        assertTrue(isChallengeTitle("Один момент, ждём…"), "prefix-only, continuation ignored")
+        assertTrue(isChallengeTitle("  Один момент…  "), "surrounding space ignored")
         assertTrue(isChallengeTitle("  Just a moment...  "), "surrounding space ignored")
         assertFalse(isChallengeTitle("rutracker.org :: Вход"), "ordinary titles never match")
+        assertFalse(isChallengeTitle("Трекер"), "ordinary titles never match")
+        assertFalse(isChallengeTitle("RuTracker.org"), "ordinary titles never match")
         assertFalse(isChallengeTitle("Just checking your browser"))
         assertFalse(isChallengeTitle("Browser check"))
         assertFalse(isChallengeTitle(""))
+    }
+
+    @Test
+    fun clearanceProbeUrlTargetsTrackerSearch() {
+        assertEquals(
+            "https://rutracker.org/forum/tracker.php?nm=surgemusic",
+            clearanceProbeUrl("https://rutracker.org/forum/login.php"),
+        )
+        // The probe is built from the path alone: a login-form redirect query must not
+        // leak into it, and any other last segment (or a bare directory) is replaced by
+        // the search endpoint the same way — browsers hand us such loginUrl variants.
+        assertEquals(
+            "https://rutracker.org/forum/tracker.php?nm=surgemusic",
+            clearanceProbeUrl("https://rutracker.org/forum/login.php?redirect=%2Findex.php"),
+        )
+        assertEquals(
+            "https://rutracker.org/forum/tracker.php?nm=surgemusic",
+            clearanceProbeUrl("https://rutracker.org/forum/index.php"),
+        )
+        assertEquals(
+            "https://rutracker.org/forum/tracker.php?nm=surgemusic",
+            clearanceProbeUrl("https://rutracker.org/forum/"),
+        )
+        // Different host/base: scheme, host and subdirectory ride along unchanged, so
+        // tests (127.0.0.1) and mirror setups probe their own base, never rutracker.
+        assertEquals(
+            "http://127.0.0.1:8080/forum/tracker.php?nm=surgemusic",
+            clearanceProbeUrl("http://127.0.0.1:8080/forum/login.php"),
+        )
+        assertEquals(
+            "https://example.org/forum/tracker.php?nm=surgemusic",
+            clearanceProbeUrl("https://example.org/forum/login.php"),
+        )
+    }
+
+    @Test
+    fun pageTargetKeepsTargetUrlForProbeChecks() {
+        val client = OkHttpClient()
+        try {
+            // Full entry: url, title and ws URL all surface — the clearance phase reads
+            // exactly these to decide "challenge cleared, harvest now".
+            val server = devtoolsListServer(
+                """
+                [{"description":"","devtoolsFrontendUrl":"/devtools/inspector.html","id":"PAGE1",
+                  "title":"rutracker.org :: Трекер","type":"page",
+                  "url":"http://127.0.0.1:9/forum/tracker.php?nm=surgemusic",
+                  "webSocketDebuggerUrl":"ws://127.0.0.1:9/devtools/page/PAGE1"}]
+                """.trimIndent(),
+            )
+            try {
+                val target = BrowserLoginCapture.pageTarget(client, server.localPort)
+                assertNotNull(target, "the single page target is chosen")
+                assertEquals("http://127.0.0.1:9/forum/tracker.php?nm=surgemusic", target?.url)
+                assertEquals("rutracker.org :: Трекер", target?.title)
+                assertEquals("ws://127.0.0.1:9/devtools/page/PAGE1", target?.webSocketDebuggerUrl)
+            } finally {
+                server.close()
+            }
+            // devtools:// entries are filtered (they are pages but not the login tab);
+            // an entry without a url field falls back to "" — never to the filter's
+            // own read, so filter and payload can't disagree.
+            val fallbackServer = devtoolsListServer(
+                """
+                [{"description":"","id":"DT1","title":"DevTools","type":"page",
+                  "url":"devtools://devtools/bundled/inspector.html",
+                  "webSocketDebuggerUrl":"ws://127.0.0.1:9/devtools/page/DT1"},
+                 {"description":"","id":"PAGE2","title":"?","type":"page",
+                  "webSocketDebuggerUrl":"ws://127.0.0.1:9/devtools/page/PAGE2"}]
+                """.trimIndent(),
+            )
+            try {
+                val target = BrowserLoginCapture.pageTarget(client, fallbackServer.localPort)
+                assertNotNull(target, "the url-less page target is chosen after the devtools:// filter")
+                assertEquals("", target?.url)
+                assertEquals("?", target?.title)
+            } finally {
+                fallbackServer.close()
+            }
+        } finally {
+            client.dispatcher.executorService.shutdown()
+        }
     }
 
     @Test
@@ -284,6 +382,36 @@ class BrowserLoginCaptureTest {
         } finally {
             profile.toFile().deleteRecursively()
         }
+    }
+
+    /** Minimal fake DevTools server: answers any GET with [body] (a `/json/list` shape), then closes. */
+    private fun devtoolsListServer(body: String): ServerSocket {
+        val server = ServerSocket(0, 16, InetAddress.getLoopbackAddress())
+        thread(isDaemon = true, name = "devtools-list-server") {
+            while (!server.isClosed) {
+                val socket: Socket = try {
+                    server.accept()
+                } catch (_: Exception) {
+                    break
+                }
+                socket.use { s ->
+                    runCatching {
+                        s.soTimeout = 2000
+                        // Drain the request (a GET fits in one read).
+                        runCatching { s.getInputStream().read(ByteArray(8192)) }
+                        // Content-Length must be the UTF-8 BYTE count, not String.length:
+                        // realistic /json/list bodies carry Cyrillic titles, whose byte
+                        // size exceeds the char count — a char-based length truncates the
+                        // JSON mid-element and the parse comes back null.
+                        val bytes = body.toByteArray(Charsets.UTF_8)
+                        val response = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n" +
+                            "Content-Length: ${bytes.size}\r\nConnection: close\r\n\r\n$body"
+                        s.getOutputStream().apply { write(response.toByteArray()); flush() }
+                    }
+                }
+            }
+        }
+        return server
     }
 
     /** Minimal fake DevTools server: answers any GET with a `/json/version`-shaped body, then closes. */

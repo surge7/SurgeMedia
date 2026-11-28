@@ -22,6 +22,7 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.time.Duration
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.coroutineContext
 
@@ -36,14 +37,18 @@ import kotlin.coroutines.coroutineContext
  * the page session's cookie jar over the DevTools websocket — one socket kept for the
  * whole capture, standalone cookie getters only, because Cloudflare fingerprints CDP
  * attach churn and `Network.enable` (see [CookieSocket]). As soon as the jar holds the
- * login cookie (`bb_session`) — waiting a few extra seconds for `cf_clearance` when the
- * challenge is still running — we assemble the raw Cookie header for the tracker host
- * and pair it with the browser's own User-Agent (read from `/json/version`), which is
- * exactly the pairing Cloudflare requires (cf_clearance is UA-bound). The browser is
- * then closed; the profile is kept so challenge state (`cf_clearance`, `cf_chl*`)
- * survives between attempts — Cloudflare passes more easily on retry and on the next
- * login. The caller persists + validates the [CapturedSession] through the normal
- * session store.
+ * login cookie (`bb_session`) — the browser is then navigated to the tracker's
+ * challenge-protected search endpoint ([clearanceProbeUrl]): login.php never runs a
+ * Cloudflare challenge, so harvesting there ships the profile's stale `cf_clearance`,
+ * which tracker.php rejects with 403 "Just a moment" even under a valid session
+ * (verified 2026-11-28 on the target machine) — solving the challenge on the endpoint
+ * the app itself calls refreshes the clearance before we assemble the raw Cookie
+ * header for the tracker host and pair it with the browser's own User-Agent (read
+ * from `/json/version`), which is exactly the pairing Cloudflare requires
+ * (cf_clearance is UA-bound). The browser is then closed; the profile is kept so
+ * challenge state (`cf_clearance`, `cf_chl*`) survives between attempts — Cloudflare
+ * passes more easily on retry and on the next login. The caller persists + validates
+ * the [CapturedSession] through the normal session store.
  *
  * One launch-arg subtlety: a DevTools port alone makes Chromium flag itself as automated
  * (`navigator.webdriver === true`), which Cloudflare then challenges forever — so the
@@ -72,6 +77,15 @@ object BrowserLoginCapture {
 
     /** Continuous challenge-title duration after which [capture] reports a loop via [onChallengeLoop]. */
     private val challengeLoopAfter: Duration = Duration.ofSeconds(60)
+
+    /**
+     * Window after a probe navigate past which the page still sitting on the login URL
+     * means the navigation was silently swallowed — re-send, up to [maxProbeNavigates].
+     */
+    private val probeRetryAfter: Duration = Duration.ofSeconds(10)
+
+    /** Probe navigate cap; past it the clearance phase degrades to the plain harvest instead of looping forever. */
+    private const val maxProbeNavigates = 3
 
     /** `taskkill` exit codes meaning the graceful close was accepted or the browser is already gone. */
     private val gracefulCloseExitCodes = setOf(0, 128)
@@ -135,8 +149,16 @@ object BrowserLoginCapture {
     /**
      * Launches [browser] on [loginUrl] and polls its cookies until [requiredCookie]
      * (default `bb_session`) appears for the login URL's host. Once seen, waits up to
-     * [optionalGrace] for [optionalCookie] (`cf_clearance`) too — capture proceeds
-     * without it after the grace window, validation decides if it was needed.
+     * [optionalGrace] for [optionalCookie] (`cf_clearance`) too, then navigates the
+     * browser to [clearanceProbeUrl] and keeps polling until the page sits on that
+     * search endpoint with a non-challenge title — only there does Cloudflare run the
+     * managed challenge whose FRESH `cf_clearance` tracker.php demands (a stale one
+     * 403s even under a valid `bb_session`); without a challenge the probe page just
+     * loads and the harvest proceeds unchanged. Degrade, never hang: a refused
+     * navigate (dead socket) or a page that never leaves the login URL after
+     * [maxProbeNavigates] tries ([probeRetryAfter] apart) falls back to the plain
+     * harvest and leaves the pass/fail call to validation. The deadline expiring
+     * inside the clearance phase fails with a distinct "Cloudflare clearance" message.
      * [extraArgs] lets tests run `--headless=new`; the real flow opens a visible window.
      *
      * Profile: [profileDir] (tests pass a temp dir there) or, by default, the persistent
@@ -207,27 +229,72 @@ object BrowserLoginCapture {
             var requiredSeenAt = 0L
             var challengeSince = 0L
             var challengeLoopReported = false
+            // Clearance-phase state; empty probeUrl = plain login polling. lastNavigateAt
+            // == 0L means "no probe navigate sent yet" — the first one goes out on the
+            // first iteration that finds the session complete.
+            var probeUrl = ""
+            var probePage = ""
+            var lastNavigateAt = 0L
+            var navigateAttempts = 0
             while (System.nanoTime() < deadline) {
                 coroutineContext.ensureActive()
                 if (!current.isAlive) return@withContext Result.BrowserClosed
                 val target = pageTarget(client, port)
                 val cookies = target?.let { cookieSocket.fetch(it.webSocketDebuggerUrl) }.orEmpty()
                 val header = assembleCookieHeader(cookies, host)
+                val now = System.nanoTime()
                 val hasRequired = cookies.any { it.name == requiredCookie && domainMatches(it.domain, host) }
                 val hasOptional = optionalCookie.isBlank() ||
                     cookies.any { it.name == optionalCookie && domainMatches(it.domain, host) }
                 if (hasRequired) {
                     if (requiredSeenAt == 0L) requiredSeenAt = System.nanoTime()
-                    if (hasOptional || System.nanoTime() - requiredSeenAt >= optionalGrace.toNanos()) {
-                        onStatus("captured")
-                        return@withContext Result.Success(CapturedSession(header, userAgent))
+                    if (hasOptional || now - requiredSeenAt >= optionalGrace.toNanos()) {
+                        // Session complete — but harvesting NOW would ship the profile's
+                        // STALE cf_clearance: login.php never runs a challenge, so nothing
+                        // refreshes it, and tracker.php answers 403 "Just a moment" on a
+                        // stale clearance even under a valid bb_session (verified
+                        // 2026-11-28: same cookie set, index.php 200, tracker.php 403;
+                        // after a real browser solved the challenge on tracker.php, the
+                        // harvested set passed both). Steer the visible browser to the
+                        // challenge-protected search endpoint and wait the challenge out
+                        // there; without a challenge this is a quick no-op (page loads,
+                        // title is normal, next iteration harvests).
+                        if (probeUrl.isEmpty()) {
+                            probeUrl = clearanceProbeUrl(loginUrl)
+                            probePage = probeUrl.substringBefore('?').substringAfterLast('/')
+                            onStatus("waiting for Cloudflare clearance")
+                        }
+                        // Harvest only off a page that demonstrably moved to the probe
+                        // endpoint with a non-challenge title — a still-login.php URL
+                        // (navigate silently swallowed) or an interstitial title means
+                        // the fresh clearance does not exist yet; this iteration's fetch
+                        // above already got the post-navigation cookie set.
+                        if (target != null && target.url.contains(probePage) && !isChallengeTitle(target.title)) {
+                            onStatus("captured")
+                            return@withContext Result.Success(CapturedSession(header, userAgent))
+                        }
+                        // Re-send only while the page never left the login URL —
+                        // re-navigating mid-challenge would restart the very challenge
+                        // we are waiting out. ~10 s per attempt, at most three, then
+                        // give up probing: a refused send (dead socket) or a swallowed
+                        // navigation degrades to the old harvest, validation decides.
+                        if (target != null && !target.url.contains(probePage) &&
+                            (lastNavigateAt == 0L || now - lastNavigateAt >= probeRetryAfter.toNanos())
+                        ) {
+                            if (navigateAttempts >= maxProbeNavigates || !cookieSocket.navigate(probeUrl)) {
+                                onStatus("captured")
+                                return@withContext Result.Success(CapturedSession(header, userAgent))
+                            }
+                            navigateAttempts++
+                            lastNavigateAt = now
+                        }
                     }
                 }
                 // Challenge-loop detection: while the page title stays on a Cloudflare
                 // interstitial, remember when that streak began; after a full minute of
                 // the challenge not resolving, hint the UI once. Deliberately non-fatal —
                 // the user may still tick through. A non-challenge title resets the streak.
-                val now = System.nanoTime()
+                // Covers the probe page too — that is where the challenge now happens.
                 if (target != null && isChallengeTitle(target.title)) {
                     if (challengeSince == 0L) challengeSince = now
                     if (!challengeLoopReported && now - challengeSince >= challengeLoopAfter.toNanos()) {
@@ -239,7 +306,14 @@ object BrowserLoginCapture {
                 }
                 delay(1_500)
             }
-            Result.Error("timed out waiting for $requiredCookie cookie")
+            // Distinct message when the deadline expires inside the clearance phase: the
+            // login cookies were fine — the challenge on the probe endpoint is what
+            // never cleared, so the bb_session timeout text would mislead the user.
+            if (probeUrl.isNotEmpty()) {
+                Result.Error("timed out waiting for Cloudflare clearance (challenge page did not clear)")
+            } else {
+                Result.Error("timed out waiting for $requiredCookie cookie")
+            }
         } catch (e: IOException) {
             Result.Error(e.message ?: "failed to launch ${browser.fileName}")
         } finally {
@@ -404,34 +478,55 @@ object BrowserLoginCapture {
         return null
     }
 
-    /** First real page target from `/json/list` — its websocket URL and window title — or null while Chrome is still starting. */
-    private fun pageTarget(client: OkHttpClient, port: Int): PageTarget? {
+    /**
+     * First real page target from `/json/list` — its DevTools websocket, window title
+     * and URL — or null while Chrome is still starting. Internal for tests: the
+     * clearance phase gates the cookie harvest on the target URL, so parsing is pinned.
+     */
+    internal fun pageTarget(client: OkHttpClient, port: Int): PageTarget? {
         val body = httpGet(client, "http://127.0.0.1:$port/json/list") ?: return null
         return runCatching {
             json.parseToJsonElement(body).jsonArray
-                .mapNotNull { it.jsonObject }
-                .firstOrNull { (it["type"]?.jsonPrimitive?.content ?: "") == "page" && !(it["url"]?.jsonPrimitive?.content ?: "").startsWith("devtools://") }
-                ?.let { entry ->
-                    val wsUrl = entry["webSocketDebuggerUrl"]?.jsonPrimitive?.content ?: return@let null
-                    PageTarget(webSocketDebuggerUrl = wsUrl, title = entry["title"]?.jsonPrimitive?.content ?: "")
+                .mapNotNull { entry ->
+                    val obj = entry.jsonObject
+                    // The url is read once for both the devtools:// filter and PageTarget:
+                    // the clearance phase steers + judges the page by it, so filter and
+                    // payload can never disagree about which page was found.
+                    val url = obj["url"]?.jsonPrimitive?.content ?: ""
+                    if ((obj["type"]?.jsonPrimitive?.content ?: "") != "page" || url.startsWith("devtools://")) {
+                        null
+                    } else {
+                        obj["webSocketDebuggerUrl"]?.jsonPrimitive?.content?.let { wsUrl ->
+                            PageTarget(
+                                webSocketDebuggerUrl = wsUrl,
+                                url = url,
+                                title = obj["title"]?.jsonPrimitive?.content ?: "",
+                            )
+                        }
+                    }
                 }
+                .firstOrNull()
         }.getOrNull()
     }
 
-    /** A real page target from `/json/list`: its DevTools websocket and window title. */
-    private data class PageTarget(val webSocketDebuggerUrl: String, val title: String)
+    /**
+     * A real page target from `/json/list`: its DevTools websocket, window title and
+     * URL — the clearance phase navigates the page and judges success by that URL.
+     */
+    internal data class PageTarget(val webSocketDebuggerUrl: String, val url: String, val title: String)
 
     /**
      * The page-target DevTools websocket, kept open for the whole capture instead of a
      * fresh attach per poll. Cloudflare's bot management fingerprints CDP attachment:
      * opening a new websocket every 1.5 s poll — each also sending `Network.enable` on
      * the challenge page itself — is what put the "Verify you are human" widget into an
-     * endless loop. So [fetch] sends only the two standalone cookie getters with
-     * incrementing ids — `Network.getAllCookies` (older builds) + `Storage.getCookies`
-     * (newer builds that retire the former), whichever answers first wins; neither
-     * requires `Network.enable`, so none is ever sent — and a reconnect happens only
-     * when the page navigated ([pageTarget]'s `webSocketDebuggerUrl` changed) or the
-     * socket died.
+     * endless loop. So the socket carries only standalone commands with incrementing
+     * ids — [fetch]'s two cookie getters (`Network.getAllCookies` for older builds +
+     * `Storage.getCookies` for newer builds that retire the former, whichever answers
+     * first wins) plus [navigate]'s single `Page.navigate` of the clearance phase;
+     * none requires `Network.enable`, so none is ever sent — and a reconnect happens
+     * only when the page navigated ([pageTarget]'s `webSocketDebuggerUrl` changed) or
+     * the socket died.
      */
     private class CookieSocket(private val client: OkHttpClient) {
         @Volatile private var socket: WebSocket? = null
@@ -439,6 +534,12 @@ object BrowserLoginCapture {
         private var nextRequestId = 1
 
         @Volatile private var pending: CompletableFuture<List<CdpCookie>>? = null
+
+        /**
+         * In-flight `Page.navigate` waiters by command id — [onMessage] dispatches replies
+         * to them by id; everything else keeps flowing to [pending].
+         */
+        private val navigateWaiters = ConcurrentHashMap<Int, CompletableFuture<Boolean>>()
 
         /** Cookie jar from the page at [url], or null while no answer arrives within 5 s. */
         fun fetch(url: String): List<CdpCookie>? {
@@ -457,18 +558,31 @@ object BrowserLoginCapture {
                         }
 
                         override fun onMessage(webSocket: WebSocket, text: String) {
-                            if (webSocket === socket) parseCookieResult(text)?.let { pending?.complete(it) }
+                            if (webSocket !== socket) return
+                            // Dispatch by id: a Page.navigate reply belongs to its command
+                            // waiter (true only without an error field); cookie replies,
+                            // whose ids are never registered here, fall through as before.
+                            val waiter = replyId(text)?.let(navigateWaiters::remove)
+                            if (waiter != null) {
+                                waiter.complete(!hasErrorField(text))
+                            } else {
+                                parseCookieResult(text)?.let { pending?.complete(it) }
+                            }
                         }
 
                         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                             // Stale callbacks from a just-replaced socket must not kill the new one.
                             if (webSocket !== socket) return
                             pending?.completeExceptionally(t)
+                            failNavigateWaiters()
                             socket = null
                         }
 
                         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                            if (webSocket === socket) socket = null
+                            if (webSocket === socket) {
+                                socket = null
+                                failNavigateWaiters()
+                            }
                         }
                     },
                 )
@@ -488,6 +602,50 @@ object BrowserLoginCapture {
             }
         }
 
+        /**
+         * Navigates the attached page to [url] — `Page.navigate` on the existing socket,
+         * the one command beyond the cookie getters: still no `Network.enable` and no
+         * reconnect, because Cloudflare fingerprints exactly that CDP churn. True only
+         * when the browser acknowledged by id without an error field (5 s, the same
+         * window as [fetch]); false means socket dead/refused — [capture] then degrades
+         * to the plain harvest instead of hanging on a browser it cannot steer.
+         */
+        fun navigate(url: String): Boolean {
+            val attached = socket ?: return false
+            val id = nextRequestId++
+            val done = CompletableFuture<Boolean>()
+            navigateWaiters[id] = done
+            if (!attached.send("""{"id":$id,"method":"Page.navigate","params":{"url":"$url"}}""")) {
+                // Send refused — the socket died silently; report it, next fetch reconnects.
+                navigateWaiters.remove(id)
+                attached.cancel()
+                socket = null
+                return false
+            }
+            return try {
+                done.get(5, TimeUnit.SECONDS)
+            } catch (e: Exception) {
+                navigateWaiters.remove(id)
+                false
+            }
+        }
+
+        /** The command id of a CDP reply, or null when the message carries none (events). */
+        private fun replyId(message: String): Int? = runCatching {
+            json.parseToJsonElement(message).jsonObject["id"]?.jsonPrimitive?.content?.toIntOrNull()
+        }.getOrNull()
+
+        /** True when a CDP reply carries an `error` field (e.g. a refused navigate); unparseable counts as refused. */
+        private fun hasErrorField(message: String): Boolean = runCatching {
+            json.parseToJsonElement(message).jsonObject.containsKey("error")
+        }.getOrDefault(true)
+
+        /** Settles every in-flight navigate as refused — the socket that would answer is gone. */
+        private fun failNavigateWaiters() {
+            navigateWaiters.values.forEach { it.complete(false) }
+            navigateWaiters.clear()
+        }
+
         /** Both standalone getters, ids incrementing so replies never collide. */
         private fun sendGetters(webSocket: WebSocket): Boolean {
             val getAllCookiesId = nextRequestId++
@@ -501,6 +659,7 @@ object BrowserLoginCapture {
         fun close() {
             socket?.cancel()
             socket = null
+            failNavigateWaiters()
         }
     }
 
@@ -550,15 +709,32 @@ internal fun defaultLoginProfile(): Path =
     Path.of(System.getProperty("user.home"), ".surgemusic", "login-profile")
 
 /**
+ * The challenge-protected search endpoint for [loginUrl]'s tracker — navigating the
+ * login browser here makes it solve Cloudflare's managed challenge on the endpoint
+ * the app itself calls, refreshing cf_clearance before the harvest.
+ *
+ * Only the last path segment is replaced (login.php → tracker.php + `?nm=surgemusic`,
+ * a benign one-word search): same host, same subdirectory, the endpoint validation
+ * actually calls — verified 2026-11-28 to be challenge-guarded while index.php is
+ * not. Query and fragment of the login URL are dropped: they are login-form state
+ * the probe must not inherit.
+ */
+internal fun clearanceProbeUrl(loginUrl: String): String =
+    "${loginUrl.substringBefore('#').substringBefore('?').substringBeforeLast('/')}/tracker.php?nm=surgemusic"
+
+/**
  * True when a page title looks like a Cloudflare interstitial: "Just a moment…",
- * "Attention Required!", Russian «Проверка браузера…». Prefix-only on purpose —
- * conservative, so an ordinary page title never reads as a challenge.
+ * "Attention Required!", Russian «Проверка браузера…», Cloudflare's ru-locale managed
+ * challenge «Один момент…» — seen on ru-locale browsers, where the missing prefix
+ * left both the challenge-loop hint and the clearance wait invisible. Prefix-only on
+ * purpose — conservative, so an ordinary page title never reads as a challenge.
  */
 internal fun isChallengeTitle(title: String): Boolean {
     val trimmed = title.trim()
     return trimmed.startsWith("Just a moment") ||
         trimmed.startsWith("Attention Required") ||
-        trimmed.startsWith("Проверка браузера")
+        trimmed.startsWith("Проверка браузера") ||
+        trimmed.startsWith("Один момент")
 }
 
 /** Raw CDP cookie fields — only what the header assembly needs. */
